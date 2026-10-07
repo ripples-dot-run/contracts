@@ -33,6 +33,12 @@ struct GlobalBridgePlan {
     bytes32 nonce;
     uint8 origin;
     address creator;
+    /// Who may act for the creator on a chain that is not the home chain: hold that chain's
+    /// inventory, create its opening buy and pay for it. Zero means the creator does it all
+    /// themselves, which is how every launch before v4 was made. The creator signs the plan, so
+    /// naming an executor is the creator's own decision, and the fill's creator, its claims and
+    /// its fees stay with the creator whoever paid.
+    address executor;
     bytes32 solanaCreator;
     bytes32 identityHash;
     bytes32 termsHash;
@@ -70,6 +76,14 @@ contract CrosscurrentRegistrar is ReentrancyGuard {
     address public immutable ENDPOINT;
     uint8 public immutable LOCAL_INDEX;
     FundedFillCoordinator public immutable COORDINATOR;
+    /// The home-chain launcher a v4 plan mints its supply to and launches from; zero before v4.
+    address public immutable LAUNCHER;
+    /// The two wrapper creation codes this registrar deploys, by hash. Immutables rather than the
+    /// library constants read in place: an immutable always sits in the code as a whole word, so
+    /// a test can rebind the pins to its own build whatever bytes the hash happens to start with.
+    /// Private, so each sits in the code exactly once (a getter would be a second copy).
+    bytes32 private immutable ADAPTER_CODE_HASH;
+    bytes32 private immutable OFT_CODE_HASH;
     BridgePath[2] private _policy;
     mapping(bytes32 assetId => Deployment) public deployments;
 
@@ -85,7 +99,12 @@ contract CrosscurrentRegistrar is ReentrancyGuard {
     );
     event BridgeRegistered(bytes32 indexed assetId, bytes32 indexed planHash);
 
-    constructor(BridgeMesh memory mesh_, BridgePath[2] memory policy, address authorizer) {
+    constructor(
+        BridgeMesh memory mesh_,
+        BridgePath[2] memory policy,
+        address authorizer,
+        address launcher
+    ) {
         bool mainnet = mesh_.robinhoodChainId == 4663 && mesh_.arcChainId == 5042;
         bool testnet = mesh_.robinhoodChainId == 46630 && mesh_.arcChainId == 5042002;
         if (
@@ -122,8 +141,21 @@ contract CrosscurrentRegistrar is ReentrancyGuard {
                 : 0x6C7Ab2202C98C4227C5c46f1417D81144DA716Ff;
         LOCAL_INDEX = local;
         COORDINATOR = FundedFillCoordinator(coordinator);
+        LAUNCHER = launcher;
+        ADAPTER_CODE_HASH = BridgeBytecode.ADAPTER;
+        OFT_CODE_HASH = BridgeBytecode.OFT;
         _policy[0] = policy[0];
         _policy[1] = policy[1];
+    }
+
+    /// Who holds this chain's inventory before its fill is created, and so where the home chain's
+    /// sends land: the creator for a plan with no executor; under v4 the launcher at home, since the
+    /// whole supply is minted to it and launched from it, and the executor away from home.
+    function inventoryHolder(GlobalBridgePlan calldata plan) public view returns (address) {
+        if (plan.executor == address(0)) return plan.creator;
+        if (plan.origin != LOCAL_INDEX) return plan.executor;
+        // A registrar deployed without a launcher keeps the creator at home under v4.
+        return LAUNCHER == address(0) ? plan.creator : LAUNCHER;
     }
 
     function assetId(GlobalBridgePlan calldata plan) public view returns (bytes32) {
@@ -211,7 +243,7 @@ contract CrosscurrentRegistrar is ReentrancyGuard {
         bytes32 id
     ) private returns (address bridge, address token) {
         bool canonical = plan.origin == LOCAL_INDEX;
-        if (keccak256(creationCode) != (canonical ? BridgeBytecode.ADAPTER : BridgeBytecode.OFT)) {
+        if (keccak256(creationCode) != (canonical ? ADAPTER_CODE_HASH : OFT_CODE_HASH)) {
             revert InvalidBytecode();
         }
         BridgePath[2] memory configured = paths(plan);
@@ -221,10 +253,11 @@ contract CrosscurrentRegistrar is ReentrancyGuard {
         bridge = deployer.deploy(bytes.concat(creationCode, args), configured);
         if (bridge != predict(address(this), id)) revert InvalidPlan();
         token = ISealedBridgeAsset(bridge).token();
-        if (IERC20(token).totalSupply() != (canonical ? plan.globalSupply : 0)) {
-            revert InvalidPlan();
-        }
-        if (canonical && IERC20(token).balanceOf(plan.creator) != plan.globalSupply) {
+        // The whole supply exists on every chain: with the creator on the home chain, and in the
+        // bridge's own escrow everywhere else, paid out as tokens arrive.
+        if (IERC20(token).totalSupply() != plan.globalSupply) revert InvalidPlan();
+        if (IERC20(token).balanceOf(canonical ? inventoryHolder(plan) : bridge) != plan.globalSupply)
+        {
             revert InvalidPlan();
         }
     }
@@ -257,7 +290,11 @@ contract CrosscurrentRegistrar is ReentrancyGuard {
         if (validUntil < block.timestamp) revert InvalidPlan();
         _signature(AUTHORIZER, registrationDigest(plan, validUntil), attestation);
         uint256 inventory = plan.inventories[LOCAL_INDEX];
-        if (IERC20(deployed.token).balanceOf(plan.creator) != inventory) {
+        // Whoever the plan puts this chain's inventory with holds exactly it: the creator, or under
+        // v4 the launcher at home and the executor elsewhere, so a creator who never leaves their
+        // home chain has nothing to sign on the other one.
+        address holder = inventoryHolder(plan);
+        if (IERC20(deployed.token).balanceOf(holder) != inventory) {
             revert InventoryNotReady();
         }
         if (plan.origin == LOCAL_INDEX) {
@@ -265,7 +302,12 @@ contract CrosscurrentRegistrar is ReentrancyGuard {
             {
                 revert InventoryNotReady();
             }
-        } else if (IERC20(deployed.token).totalSupply() != inventory) {
+        } else if (
+            // The remote token reports the whole supply; what has crossed is the part the
+            // bridge's own escrow no longer holds.
+            IERC20(deployed.token).totalSupply() - IERC20(deployed.token).balanceOf(deployed.bridge)
+                != inventory
+        ) {
             revert InventoryNotReady();
         }
         if (COORDINATOR.REGISTRAR() != address(this)) revert InvalidMesh();
@@ -279,6 +321,7 @@ contract CrosscurrentRegistrar is ReentrancyGuard {
                 bridge: deployed.bridge,
                 token: deployed.token,
                 creator: plan.creator,
+                executor: plan.origin != LOCAL_INDEX ? plan.executor : address(0),
                 globalSupply: plan.globalSupply,
                 inventory: inventory,
                 allocation: plan.allocations[LOCAL_INDEX]
@@ -326,6 +369,19 @@ contract CrosscurrentRegistrar is ReentrancyGuard {
         COORDINATOR.authorizeAttempt(id, localTermsHash);
     }
 
+    /// Where the whole supply is minted: the creator before v4; under v4 the launcher, which the
+    /// home chain knows and holds the identity to, while the other chain (whose token mints to its
+    /// own escrow whoever is named) takes the named holder as long as one is named.
+    function _mintedTo(GlobalBridgePlan calldata plan, address named)
+        private
+        view
+        returns (address)
+    {
+        if (plan.executor == address(0)) return plan.creator;
+        if (plan.origin == LOCAL_INDEX) return inventoryHolder(plan);
+        return named == address(0) ? plan.creator : named;
+    }
+
     function _validate(GlobalBridgePlan calldata plan, CanonicalTokenParams calldata identity)
         private
         view
@@ -336,7 +392,8 @@ contract CrosscurrentRegistrar is ReentrancyGuard {
                 || plan.solanaStore == bytes32(0) || plan.termsHash == bytes32(0)
                 || plan.globalSupply == 0 || plan.globalSupply > uint256(type(uint64).max) * 1e9
                 || plan.globalSupply % 1e12 != 0 || plan.deadline < block.timestamp
-                || identity.holder != plan.creator || identity.supply != plan.globalSupply
+                || identity.holder != _mintedTo(plan, identity.holder)
+                || identity.supply != plan.globalSupply
                 || keccak256(abi.encode(identity)) != plan.identityHash
                 || bytes(identity.name).length == 0 || bytes(identity.name).length > 32
                 || bytes(identity.symbol).length == 0 || bytes(identity.symbol).length > 10

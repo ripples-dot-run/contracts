@@ -2,3 +2,6 @@ out/
 cache/
 broadcast/
 .env
+deployments/arc-pool-manager-tx
+out-base/
+cache-base/

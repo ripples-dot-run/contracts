@@ -76,12 +76,21 @@ contract QuoteFeeFactory is Ownable2Step, ReentrancyGuard {
     /// The most a creator may charge on top of the trade fee. The hook holds the same ceiling and
     /// the combined bound behind it, so a launch that slipped past this one still cannot register.
     uint96 public constant MAX_CREATOR_TAX_BPS = 1_000;
-    /// Zero: the platform's whole trade fee credits the treasury, always in the quote. A creator
-    /// on this factory earns only through `creatorTaxBps`, set once at launch and paid to them in
-    /// full. `TokenLaunchFactory.LP_FEE_CREATOR_BPS` is 7,000 for the two launches that opened
-    /// before this factory existed; theirs is a currency-of-arrival hook that cannot be
-    /// repointed, so it keeps its own split rather than this one.
-    uint96 public constant LP_FEE_CREATOR_BPS = 0;
+    /// The creator's share of the platform's trade fee, stamped into every pool this factory
+    /// creates and fixed there for the pool's life. Zero is the fee rule: the whole trade fee
+    /// credits the treasury, always in the quote, and a creator earns only through
+    /// `creatorTaxBps`, set once at launch and paid to them in full. A founders' generation
+    /// names 3,000 here and pairs it with a router that burns everything it receives, so the
+    /// creator takes the Safe's slice and the burn keeps its 70% of the fee.
+    /// `TokenLaunchFactory.LP_FEE_CREATOR_BPS` is 7,000 for the two launches that opened before
+    /// the fee rule; theirs is a currency-of-arrival hook that cannot be repointed, so it keeps
+    /// its own split rather than this one.
+    uint96 public immutable LP_FEE_CREATOR_BPS;
+    /// The most of the platform's fee a factory may hand its creators. The other half of every
+    /// fee is the buyback and burn, and no factory built from this source can reach into it: a
+    /// share above this is refused at construction, so a generation can pay its founders out of
+    /// the treasury's slice and never out of the burn.
+    uint96 public constant MAX_LP_FEE_CREATOR_BPS = 5_000;
     /// The opening tax at `t = 0` and how long it takes to decay to nothing. The figures the
     /// curve rail charged, moved to where the swap now happens.
     uint96 public constant SNIPE_MAX_BPS = 9_900;
@@ -262,18 +271,26 @@ contract QuoteFeeFactory is Ownable2Step, ReentrancyGuard {
 
     /// @param feeToken_ The asset the launch fee is charged in, and the default settlement
     ///        asset until a quote registry is wired.
+    /// @param creatorFeeShareBps_ The creator's share of the platform's trade fee on every launch
+    ///        this factory creates, stamped into each pool's config at launch and fixed there for
+    ///        the pool's life. Zero is the fee rule as decided on 2026-09-25 (the whole 1% is the
+    ///        platform's); a founders' generation names its share here, at most
+    ///        `MAX_LP_FEE_CREATOR_BPS`, and pays it out of the treasury's leg of the split.
     constructor(
         address feeToken_,
         address poolManager,
         address treasury_,
         address platformSigner_,
-        address owner_
+        address owner_,
+        uint96 creatorFeeShareBps_
     ) Ownable(owner_) {
         if (
             feeToken_ == address(0) || poolManager == address(0) || treasury_ == address(0)
                 || platformSigner_ == address(0)
         ) revert ZeroAddress();
         if (feeToken_.code.length == 0 || poolManager.code.length == 0) revert NotAContract();
+        if (creatorFeeShareBps_ > MAX_LP_FEE_CREATOR_BPS) revert FeeTooHigh();
+        LP_FEE_CREATOR_BPS = creatorFeeShareBps_;
         MAX_LAUNCH_FEE = _feeCeiling(feeToken_);
         FEE_TOKEN = IERC20(feeToken_);
         POOL_MANAGER = IPoolManager(poolManager);

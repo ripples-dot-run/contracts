@@ -38,6 +38,28 @@ fs_permissions = [
     { access = "read-write", path = "./deployments/arc-mainnet.json" },
     { access = "read-write", path = "./deployments/arc-testnet.pending.json" },
     { access = "read-write", path = "./deployments/arc-mainnet.pending.json" },
+    # `DeployBase.s.sol` follows Arc's discipline: it reads the Base record for a hook already
+    # mined and stages its own beside it for ops/base/deploy.sh to move into place. Both Base
+    # records name a live rail, so no script may write them: a mistaken write fails here instead
+    # of replacing the only file that says where the rail is.
+    # `DeployHolderRewards.s.sol` reads both records to keep every rail's publisher its own.
+    { access = "read", path = "./deployments/base-sepolia.json" },
+    { access = "read", path = "./deployments/base-mainnet.json" },
+    { access = "read-write", path = "./deployments/base-sepolia.pending.json" },
+    { access = "read-write", path = "./deployments/base-mainnet.pending.json" },
+    # Scratch records for the Base deploy test: one names a hook the run must not mine over, the
+    # other never exists, which is every network before its first deploy.
+    { access = "read-write", path = "./cache/base-deploy-record.json" },
+    { access = "read", path = "./cache/base-deploy-no-record.json" },
+    # `DeployEthereum.s.sol` keeps Base's discipline: it reads the Ethereum record for a hook
+    # already mined and stages its own beside it, and the holder publisher guard reads both
+    # records. The scratch pair is its test's, as Base's are.
+    { access = "read", path = "./deployments/ethereum-mainnet.json" },
+    { access = "read", path = "./deployments/ethereum-sepolia.json" },
+    { access = "read-write", path = "./deployments/ethereum-mainnet.pending.json" },
+    { access = "read-write", path = "./deployments/ethereum-sepolia.pending.json" },
+    { access = "read-write", path = "./cache/ethereum-deploy-record.json" },
+    { access = "read", path = "./cache/ethereum-deploy-no-record.json" },
     # The bridged Crosscurrent deploy writes one record per network and the wrapper creation code
     # the API hands the registrar, on a broadcast run only.
     { access = "read-write", path = "./deployments/crosscurrent-bridge-robinhood-mainnet.json" },
@@ -45,6 +67,7 @@ fs_permissions = [
     { access = "read-write", path = "./deployments/crosscurrent-bridge-arc-mainnet.json" },
     { access = "read-write", path = "./deployments/crosscurrent-bridge-arc-testnet.json" },
     { access = "read-write", path = "./deployments/crosscurrent-bridge-creation-code.json" },
+    { access = "read-write", path = "./deployments/crosscurrent-bridge-creation-code-v4.json" },
     { access = "read-write", path = "./cache/work-split-record.json" },
     { access = "read-write", path = "./cache/dual-fill-record.json" },
     { access = "read-write", path = "./cache/arc-dual-fill-record.json" },
@@ -74,6 +97,9 @@ fs_permissions = [
 line_length = 100
 tab_width = 4
 bracket_spacing = true
+# Deployed sources stay byte-for-byte as they were built: a reformat changes their metadata
+# hash and the tree stops reproducing the bytes on chain.
+ignore = ["src/BurnRouter.sol", "src/crosscurrent/CrosscurrentRegistrar.sol"]
 
 [fuzz]
 runs = 10_000
@@ -86,6 +112,11 @@ fail_on_revert = true
 [rpc_endpoints]
 rh_mainnet = "https://rpc.mainnet.chain.robinhood.com"
 rh_testnet = "https://rpc.testnet.chain.robinhood.com"
+# Endpoints read from the environment; the public hosts rate-limit a fork.
+base = "${BASE_MAINNET_RPC_URL}"
+base_sepolia = "${BASE_SEPOLIA_RPC_URL}"
+ethereum = "${ETH_MAINNET_RPC_URL}"
+ethereum_sepolia = "${ETH_SEPOLIA_RPC_URL}"
 
 # The gas ledger is checked under this profile, on every machine and in CI. `bytecode_hash = "none"`
 # is what makes it comparable: with the metadata trailer in place the compiled initcode carries a
@@ -93,6 +124,34 @@ rh_testnet = "https://rpc.testnet.chain.robinhood.com"
 # tests are sensitive to address ordering. Measured 2026-09-05: two worktrees with byte-identical sources,
 # the same forge and the same libraries reported gas twelve units apart, and agreed exactly with
 # the trailer removed. Deploys and verification keep the default profile, so the metadata hash is
-# still in the bytecode that reaches the chain and an explorer can still match it in full.
+# still in the bytecode that reaches the chain and an explorer can still match it in full. Base is
+# the exception: its rail is deployed and verified under the `base` profile below.
 [profile.snapshot]
 bytecode_hash = "none"
+
+# The bridged Crosscurrent wrappers are pinned by creation-code hash in BridgeBytecode.sol and the
+# registrar refuses any other bytes, so a release has to be able to rebuild those bytes exactly.
+# With the metadata trailer in place it cannot from an arbitrary checkout: remappings.txt line 10
+# gives lz-evm-protocol-v2 its own OpenZeppelin v4, forge writes that remapping's context into the
+# metadata as an absolute path, and the IPFS hash in the trailer moves with the directory. Measured
+# 2026-09-23: three trees with byte-identical sources produced three different pins and differed in
+# nothing but the 32 metadata bytes of the adapter and of the AgentToken creation code it carries.
+# Dropping the trailer removes the last path-dependent input, so a release built under this profile
+# pins the same bytes from anywhere. The default profile keeps the trailer: every contract already
+# on chain was deployed and verified under it, and its bytes must not move.
+[profile.bridge]
+bytecode_hash = "none"
+
+# The Base rail is built, deployed and verified under this profile, for the reason `bridge` exists.
+# With the metadata trailer in place solc hashes its metadata into the bytecode, and that metadata
+# carries this checkout's absolute path (the context of remappings.txt line 10) and whatever forge
+# auto-detects under lib/ (OpenZeppelin's nested submodules, present in one checkout and not in
+# another). The hook is mined from its creation code, so one revision built at two paths mined two
+# different hooks. Without the hash, and with remappings.txt as the only remappings, the bytes are a
+# function of the sources alone. Its own out and cache, so it never replaces the default build that
+# every test and every other rail reads.
+[profile.base]
+bytecode_hash = "none"
+auto_detect_remappings = false
+out = "out-base"
+cache_path = "cache-base"

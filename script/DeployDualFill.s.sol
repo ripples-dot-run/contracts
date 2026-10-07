@@ -43,11 +43,13 @@ interface IDualFillArbSys {
 ///   DUAL_FILL_KEEPER          the opener's EVM address; required, and no address the record names
 ///   DUAL_FILL_NATIVE_WRAP     defaults to true on 4663 and false elsewhere, where true is refused
 ///   DUAL_FILL_TOKEN_FACTORY   TokenLaunchFactory override; a retired factory is refused
+///   DUAL_FILL_GENERATION      "quoteFee" reads quoteFeeFactory/quoteFeeHook/quoteFeeRegistry
+///                             from the record instead of the first generation's keys
 ///   DUAL_FILL_ALLOW_REDEPLOY  must be true to deploy over a factory the record already names
 ///   ALLOW_MAINNET_DEPLOY      must be true to broadcast on chain 4663 or 5042
 ///   WRITE_DEPLOYMENTS         set false to skip the record write on a broadcast run
 ///
-/// Each network's keeper has a key of its own in `~/.config/ripples/keys.env`, and
+/// Each network's keeper has a key of its own in the deployer's environment, and
 /// `DUAL_FILL_KEEPER` is the address it derives to: `DUAL_FILL_MAINNET_KEEPER_KEY` and
 /// `DUAL_FILL_TESTNET_KEEPER_KEY` on Robinhood Chain, `DUAL_FILL_ARC_MAINNET_KEEPER_KEY` and
 /// `DUAL_FILL_ARC_TESTNET_KEEPER_KEY` on Arc. An Arc deploy refuses a keeper Robinhood Chain's
@@ -245,7 +247,7 @@ contract DeployDualFill is Script {
     {
         tokenFactory = overridden != address(0)
             ? overridden
-            : recordedAddress(record, entry, "tokenLaunchFactory");
+            : recordedAddress(record, entry, generationKey("tokenLaunchFactory"));
         if (tokenFactory == address(0)) {
             revert DeploymentAddressRequired("DUAL_FILL_TOKEN_FACTORY");
         }
@@ -274,14 +276,14 @@ contract DeployDualFill is Script {
         _matches(
             record,
             entry,
-            "launchHook",
+            generationKey("launchHook"),
             tokenFactory,
             IDualFillLaunchFactoryReads.launchHook.selector
         );
         address registry = _matches(
             record,
             entry,
-            "quoteRegistry",
+            generationKey("quoteRegistry"),
             tokenFactory,
             IDualFillLaunchFactoryReads.quoteRegistry.selector
         );
@@ -398,6 +400,30 @@ contract DeployDualFill is Script {
 
     /// @notice One address the record carries, or zero when the key is absent or null. Probed
     ///         rather than parsed, because `vm.parseJsonAddress` reverts on `null`.
+    /// `DUAL_FILL_GENERATION=quoteFee` reads the quote-fee generation's keys from the record in
+    /// place of the first generation's: the factory whose whole 1% fee is the platform's (70%
+    /// bought back and burned, 30% treasury) and whose creator's cut is only the tax on top, with
+    /// its hook, router and registry. Unset, the first generation's keys are read as before.
+    function generationKey(string memory field) public view returns (string memory) {
+        return keyForGeneration(vm.envOr("DUAL_FILL_GENERATION", string("")), field);
+    }
+
+    /// The record key `field` reads under `generation`: the quote-fee keys for "quoteFee", the
+    /// field itself for anything else.
+    function keyForGeneration(string memory generation, string memory field)
+        public
+        pure
+        returns (string memory)
+    {
+        if (keccak256(bytes(generation)) != keccak256("quoteFee")) return field;
+        bytes32 f = keccak256(bytes(field));
+        if (f == keccak256("tokenLaunchFactory")) return "quoteFeeFactory";
+        if (f == keccak256("launchHook")) return "quoteFeeHook";
+        if (f == keccak256("launchRouter")) return "quoteFeeLaunchRouter";
+        if (f == keccak256("quoteRegistry")) return "quoteFeeRegistry";
+        return field;
+    }
+
     function recordedAddress(string memory record, string memory entry, string memory field)
         public
         view

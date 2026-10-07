@@ -227,7 +227,8 @@ contract DeployLinkedDualFill is Script {
     {
         address dualFillFactory = recordedAddress(record, entry, "dualFillFactory");
         if (dualFillFactory.code.length == 0) revert NoCodeAt(dualFillFactory);
-        address recordedLaunchFactory = recordedAddress(record, entry, "tokenLaunchFactory");
+        address recordedLaunchFactory =
+            recordedAddress(record, entry, generationKey("tokenLaunchFactory"));
         launchFactory = _read(dualFillFactory, ILinkedDualFillSource.LAUNCH_FACTORY.selector);
         if (recordedLaunchFactory == address(0) || launchFactory != recordedLaunchFactory) {
             revert WiringMismatch("tokenLaunchFactory", recordedLaunchFactory, launchFactory);
@@ -280,6 +281,30 @@ contract DeployLinkedDualFill is Script {
 
     /// @notice One address the record carries, or zero when the key is absent or null. Probed
     ///         rather than parsed, because `vm.parseJsonAddress` reverts on `null`.
+    /// `DUAL_FILL_GENERATION=quoteFee` reads the quote-fee generation's keys from the record in
+    /// place of the first generation's: the factory whose whole 1% fee is the platform's (70%
+    /// bought back and burned, 30% treasury) and whose creator's cut is only the tax on top, with
+    /// its hook, router and registry. Unset, the first generation's keys are read as before.
+    function generationKey(string memory field) public view returns (string memory) {
+        return keyForGeneration(vm.envOr("DUAL_FILL_GENERATION", string("")), field);
+    }
+
+    /// The record key `field` reads under `generation`: the quote-fee keys for "quoteFee", the
+    /// field itself for anything else.
+    function keyForGeneration(string memory generation, string memory field)
+        public
+        pure
+        returns (string memory)
+    {
+        if (keccak256(bytes(generation)) != keccak256("quoteFee")) return field;
+        bytes32 f = keccak256(bytes(field));
+        if (f == keccak256("tokenLaunchFactory")) return "quoteFeeFactory";
+        if (f == keccak256("launchHook")) return "quoteFeeHook";
+        if (f == keccak256("launchRouter")) return "quoteFeeLaunchRouter";
+        if (f == keccak256("quoteRegistry")) return "quoteFeeRegistry";
+        return field;
+    }
+
     function recordedAddress(string memory record, string memory entry, string memory field)
         public
         view

@@ -5,7 +5,10 @@ import { Script, console } from "forge-std/Script.sol";
 import { CollectionParams, Mode } from "../src/Collection721.sol";
 import { IQuoteRegistry } from "../src/interfaces/IQuoteRegistry.sol";
 import {
-    DevBuyParams, LaunchParams, LinkedParams, TokenLaunchFactory
+    DevBuyParams,
+    LaunchParams,
+    LinkedParams,
+    TokenLaunchFactory
 } from "../src/TokenLaunchFactory.sol";
 
 interface IERC20Like {
@@ -22,9 +25,11 @@ interface ILockerLike {
 // check against. Both are declared over the factory's own struct types, so a field added to any
 // tuple changes the selector and the encoding here together and fails to compile until it is set.
 interface ILinkedLaunchPlain {
-    function createLinkedLaunch(LaunchParams calldata tp, CollectionParams calldata np, LinkedParams calldata lp)
-        external
-        returns (address, address, address, address);
+    function createLinkedLaunch(
+        LaunchParams calldata tp,
+        CollectionParams calldata np,
+        LinkedParams calldata lp
+    ) external returns (address, address, address, address);
 }
 
 interface ILinkedLaunchWithBuy {
@@ -78,7 +83,9 @@ contract RehearseArc is Script {
         // instead and let the chain execute the whole thing once, for real.
         //
         bytes memory data = buy == 0
-            ? abi.encodeCall(ILinkedLaunchPlain.createLinkedLaunch, (_token(), _collection(), _coupling()))
+            ? abi.encodeCall(
+                ILinkedLaunchPlain.createLinkedLaunch, (_token(), _collection(), _coupling())
+            )
             : abi.encodeCall(
                 ILinkedLaunchWithBuy.createLinkedLaunch,
                 (_token(), _collection(), _coupling(), DevBuyParams(buy, 0, new address[](0)))
@@ -88,9 +95,25 @@ contract RehearseArc is Script {
         // create. Run the first line against the chain immediately before the second: it answers
         // the four addresses the launch would return, or the revert that the send would burn gas on.
         console.log("preflight");
-        console.log(string.concat("cast call --from <deployer> ", vm.toString(address(factory)), " ", vm.toString(data), " --rpc-url $ARC_RPC_URL"));
+        console.log(
+            string.concat(
+                "cast call --from <deployer> ",
+                vm.toString(address(factory)),
+                " ",
+                vm.toString(data),
+                " --rpc-url $ARC_RPC_URL"
+            )
+        );
         console.log("send");
-        console.log(string.concat("cast send ", vm.toString(address(factory)), " ", vm.toString(data), " --account <keystore> --rpc-url $ARC_RPC_URL"));
+        console.log(
+            string.concat(
+                "cast send ",
+                vm.toString(address(factory)),
+                " ",
+                vm.toString(data),
+                " --account <keystore> --rpc-url $ARC_RPC_URL"
+            )
+        );
     }
 
     function _token() private view returns (LaunchParams memory) {

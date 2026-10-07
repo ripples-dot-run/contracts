@@ -122,7 +122,7 @@ contract DeployDualFillAgent is Script {
         _matches(
             record,
             entry,
-            "tokenLaunchFactory",
+            generationKey("tokenLaunchFactory"),
             dualFillFactory,
             IDualFillAgentFillFactoryReads.LAUNCH_FACTORY.selector
         );
@@ -132,11 +132,17 @@ contract DeployDualFillAgent is Script {
         if (feeToken == address(0)) revert FeeTokenMissing(dualFillFactory);
         console2.log("feeToken", feeToken);
 
-        router = recordedAddress(record, entry, "launchRouter");
+        router = recordedAddress(record, entry, generationKey("launchRouter"));
         if (router.code.length == 0) revert NoCodeAt(router);
         permit2 = _read(router, IDualFillAgentRouterReads.PERMIT2.selector);
         if (permit2 == address(0) || permit2.code.length == 0) revert NotTheLaunchRouter(router);
-        _matches(record, entry, "launchHook", router, IDualFillAgentRouterReads.HOOK.selector);
+        _matches(
+            record,
+            entry,
+            generationKey("launchHook"),
+            router,
+            IDualFillAgentRouterReads.HOOK.selector
+        );
     }
 
     /// @notice Write what this deploy produced into the network's record. Public and given its
@@ -255,6 +261,30 @@ contract DeployDualFillAgent is Script {
 
     /// @notice One address the record carries, or zero when the key is absent or null. Probed
     ///         rather than parsed, because `vm.parseJsonAddress` reverts on `null`.
+    /// `DUAL_FILL_GENERATION=quoteFee` reads the quote-fee generation's keys from the record in
+    /// place of the first generation's: the factory whose whole 1% fee is the platform's (70%
+    /// bought back and burned, 30% treasury) and whose creator's cut is only the tax on top, with
+    /// its hook, router and registry. Unset, the first generation's keys are read as before.
+    function generationKey(string memory field) public view returns (string memory) {
+        return keyForGeneration(vm.envOr("DUAL_FILL_GENERATION", string("")), field);
+    }
+
+    /// The record key `field` reads under `generation`: the quote-fee keys for "quoteFee", the
+    /// field itself for anything else.
+    function keyForGeneration(string memory generation, string memory field)
+        public
+        pure
+        returns (string memory)
+    {
+        if (keccak256(bytes(generation)) != keccak256("quoteFee")) return field;
+        bytes32 f = keccak256(bytes(field));
+        if (f == keccak256("tokenLaunchFactory")) return "quoteFeeFactory";
+        if (f == keccak256("launchHook")) return "quoteFeeHook";
+        if (f == keccak256("launchRouter")) return "quoteFeeLaunchRouter";
+        if (f == keccak256("quoteRegistry")) return "quoteFeeRegistry";
+        return field;
+    }
+
     function recordedAddress(string memory record, string memory entry, string memory field)
         public
         view

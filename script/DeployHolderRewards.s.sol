@@ -19,11 +19,12 @@ interface IHolderLaunchHook {
 ///
 /// The token factory, the hook and the pool manager come from the network's own record unless an
 /// override names them: Robinhood Chain's two networks share `deployments.json` under an entry
-/// each, and Arc's have a file each under `deployments/`. The publisher is the address the
-/// network's own publisher key derives to. On Arc that is `HOLDER_REWARDS_ARC_PUBLISHER_KEY`'s,
-/// never the Robinhood publisher's: a key that signs on two chains is one compromise away from
-/// assigning both chains' income, so an Arc deploy refuses the address Robinhood Chain's record
-/// names.
+/// each, and Arc's, Base's and Ethereum's have a file each under `deployments/`. Base runs the
+/// quote-fee generation alone, so its record names the factory and hook under their quote-fee
+/// keys; Ethereum runs the ether generation alone, whose factory sits on a quote-fee hook. The
+/// publisher is the address the network's own publisher key derives to, never another network's:
+/// a key that signs on two chains is one compromise away from assigning both chains' income, so
+/// a deploy refuses any publisher another network's record already names.
 contract DeployHolderRewards is Script {
     struct Settings {
         address tokenFactory;
@@ -40,14 +41,22 @@ contract DeployHolderRewards is Script {
     uint256 internal constant RH_TESTNET = 46630;
     uint256 internal constant ARC_MAINNET = 5042;
     uint256 internal constant ARC_TESTNET = 5042002;
+    uint256 internal constant BASE_MAINNET = 8453;
+    uint256 internal constant BASE_SEPOLIA = 84532;
+    uint256 internal constant ETHEREUM_MAINNET = 1;
+    uint256 internal constant ETHEREUM_SEPOLIA = 11_155_111;
     string internal constant DEPLOYMENTS = "./deployments.json";
     string internal constant ARC_MAINNET_RECORD = "./deployments/arc-mainnet.json";
     string internal constant ARC_TESTNET_RECORD = "./deployments/arc-testnet.json";
+    string internal constant BASE_MAINNET_RECORD = "./deployments/base-mainnet.json";
+    string internal constant BASE_SEPOLIA_RECORD = "./deployments/base-sepolia.json";
+    string internal constant ETHEREUM_MAINNET_RECORD = "./deployments/ethereum-mainnet.json";
+    string internal constant ETHEREUM_SEPOLIA_RECORD = "./deployments/ethereum-sepolia.json";
 
     error UnsupportedChain(uint256 chainId);
     error MainnetNotAuthorized();
     error InvalidPublisher();
-    /// The publisher is the one Robinhood Chain's record already names for its own factory.
+    /// The publisher is one another network's record already names for its own factory.
     error PublisherIsShared(address publisher);
     error InvalidFinalityDelay();
     error NoCodeAt(address target);
@@ -57,23 +66,22 @@ contract DeployHolderRewards is Script {
 
     function preflight() public view returns (Settings memory c) {
         (string memory file, string memory entry) = recordFor(block.chainid);
-        c.tokenFactory = _address("HOLDER_REWARDS_TOKEN_FACTORY", file, entry, "tokenLaunchFactory");
-        c.hook = _address("HOLDER_REWARDS_HOOK", file, entry, "launchHook");
+        c.tokenFactory = _address(
+            "HOLDER_REWARDS_TOKEN_FACTORY", file, entry, tokenFactoryField(block.chainid)
+        );
+        c.hook = _address("HOLDER_REWARDS_HOOK", file, entry, hookField(block.chainid));
         c.poolManager = _address("HOLDER_REWARDS_POOL_MANAGER", file, entry, "poolManager");
         c.publisher = vm.envAddress("HOLDER_REWARDS_PUBLISHER");
         c.finalityDelay = vm.envUint("HOLDER_REWARDS_FINALITY_DELAY");
         c.tokenFactoryCodehash = vm.envBytes32("HOLDER_REWARDS_EXPECTED_TOKEN_FACTORY_CODEHASH");
         c.hookCodehash = vm.envBytes32("HOLDER_REWARDS_EXPECTED_HOOK_CODEHASH");
-        if (isArc(block.chainid)) {
-            guardPublisherIsNotShared(vm.readFile(DEPLOYMENTS), c.publisher);
-            guardPublisherIsNotTheOtherArcs(block.chainid, c.publisher);
-        }
+        guardPublisherIsNotShared(block.chainid, c.publisher);
         return _validate(c);
     }
 
     /// @notice The record a chain's addresses are read from, and the entry inside it. Robinhood
-    ///         Chain's networks share one file under an entry each; Arc's have a file each and no
-    ///         entry, so every path there is one segment.
+    ///         Chain's networks share one file under an entry each; Arc's, Base's and Ethereum's
+    ///         have a file each and no entry, so every path there is one segment.
     function recordFor(uint256 chainId)
         public
         pure
@@ -83,43 +91,83 @@ contract DeployHolderRewards is Script {
         if (chainId == RH_TESTNET) return (DEPLOYMENTS, "robinhoodTestnet");
         if (chainId == ARC_MAINNET) return (ARC_MAINNET_RECORD, "");
         if (chainId == ARC_TESTNET) return (ARC_TESTNET_RECORD, "");
+        if (chainId == BASE_MAINNET) return (BASE_MAINNET_RECORD, "");
+        if (chainId == BASE_SEPOLIA) return (BASE_SEPOLIA_RECORD, "");
+        if (chainId == ETHEREUM_MAINNET) return (ETHEREUM_MAINNET_RECORD, "");
+        if (chainId == ETHEREUM_SEPOLIA) return (ETHEREUM_SEPOLIA_RECORD, "");
         revert UnsupportedChain(chainId);
+    }
+
+    /// Every network a holder factory is deployed on, which is every record the publisher guard
+    /// reads.
+    function networks() public pure returns (uint256[8] memory) {
+        return [
+            RH_MAINNET,
+            RH_TESTNET,
+            ARC_MAINNET,
+            ARC_TESTNET,
+            BASE_MAINNET,
+            BASE_SEPOLIA,
+            ETHEREUM_MAINNET,
+            ETHEREUM_SEPOLIA
+        ];
     }
 
     function isArc(uint256 chainId) public pure returns (bool) {
         return chainId == ARC_MAINNET || chainId == ARC_TESTNET;
     }
 
+    function isBase(uint256 chainId) public pure returns (bool) {
+        return chainId == BASE_MAINNET || chainId == BASE_SEPOLIA;
+    }
+
+    function isEthereum(uint256 chainId) public pure returns (bool) {
+        return chainId == ETHEREUM_MAINNET || chainId == ETHEREUM_SEPOLIA;
+    }
+
     /// @notice Whether a broadcast on this chain moves real money, and so needs the explicit
     ///         `ALLOW_MAINNET_DEPLOY=true` beside the signer.
     function isMainnet(uint256 chainId) public pure returns (bool) {
-        return chainId == RH_MAINNET || chainId == ARC_MAINNET;
+        return chainId == RH_MAINNET || chainId == ARC_MAINNET || chainId == BASE_MAINNET
+            || chainId == ETHEREUM_MAINNET;
     }
 
-    /// @notice An Arc publisher has to be Arc's own. Both Robinhood Chain entries are checked,
-    ///         because a key that was ever a publisher there is one whose loss or compromise
-    ///         already halts or misdirects one chain's dividends.
-    function guardPublisherIsNotShared(string memory record, address publisher) public view {
-        string[2] memory entries = ["robinhoodMainnet", "robinhoodTestnet"];
-        for (uint256 i = 0; i < entries.length; i++) {
-            string memory path = string.concat(".", entries[i], ".holderRewardsPublisher");
-            if (!vm.keyExistsJson(record, path)) continue;
-            if (vm.parseJsonAddress(record, path) == publisher) {
-                revert PublisherIsShared(publisher);
-            }
+    /// @notice The record key naming the token factory a holder factory binds through. Base runs
+    ///         only the quote-fee generation and records it under that generation's own name;
+    ///         Ethereum runs only the ether generation, whose factory registers on a quote-fee hook.
+    function tokenFactoryField(uint256 chainId) public pure returns (string memory) {
+        if (isEthereum(chainId)) return "etherFactory";
+        return isBase(chainId) ? "quoteFeeFactory" : "tokenLaunchFactory";
+    }
+
+    function hookField(uint256 chainId) public pure returns (string memory) {
+        return isBase(chainId) || isEthereum(chainId) ? "quoteFeeHook" : "launchHook";
+    }
+
+    /// @notice A publisher belongs to one network. Every other network's record is read, on every
+    ///         rail, because a key that was ever a publisher anywhere is one whose loss or
+    ///         compromise already halts or misdirects that chain's dividends, and one key on the
+    ///         test network and on mainnet makes a test-network leak a mainnet loss.
+    function guardPublisherIsNotShared(uint256 chainId, address publisher) public view {
+        uint256[8] memory all = networks();
+        for (uint256 i = 0; i < all.length; i++) {
+            if (all[i] == chainId) continue;
+            (string memory file, string memory entry) = recordFor(all[i]);
+            if (!vm.exists(file)) continue;
+            guardPublisherIsNotIn(vm.readFile(file), entry, publisher);
         }
     }
 
-    /// @notice The other Arc network's publisher is refused too: one key publishing dividends on
-    ///         the test network and on mainnet makes a test-network leak a mainnet loss.
-    function guardPublisherIsNotTheOtherArcs(uint256 chainId, address publisher) public view {
-        string memory other = chainId == ARC_MAINNET ? ARC_TESTNET_RECORD : ARC_MAINNET_RECORD;
-        if (!vm.exists(other)) return;
-        string memory record = vm.readFile(other);
-        if (!vm.keyExistsJson(record, ".holderRewardsPublisher")) return;
-        if (vm.parseJsonAddress(record, ".holderRewardsPublisher") == publisher) {
-            revert PublisherIsShared(publisher);
-        }
+    /// @notice One network's record, read at its entry, or at its root where it has none.
+    function guardPublisherIsNotIn(string memory record, string memory entry, address publisher)
+        public
+        view
+    {
+        string memory path = bytes(entry).length == 0
+            ? ".holderRewardsPublisher"
+            : string.concat(".", entry, ".holderRewardsPublisher");
+        if (!vm.keyExistsJson(record, path)) return;
+        if (vm.parseJsonAddress(record, path) == publisher) revert PublisherIsShared(publisher);
     }
 
     /// @notice What the record names for a field, without the environment override: what the

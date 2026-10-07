@@ -70,6 +70,22 @@ import { IQuoteRegistry } from "../src/interfaces/IQuoteRegistry.sol";
 ///     PLATFORM_SIGNER       the factory's dev-buy signer.
 ///     FACTORY_OWNER         who the two-step handoff on the factory and the registry is opened
 ///                           to. Defaults to the broadcaster.
+///     CREATOR_FEE_SHARE_BPS the creator's share of the platform fee on every launch this factory
+///                           creates, fixed into each pool at launch. Defaults to 0, the fee rule.
+///                           A founders' generation names 3,000 here; the factory refuses more
+///                           than `MAX_LP_FEE_CREATOR_BPS`.
+///     BURN_SHARE_BPS        the buyback's share of what a router this run deploys receives.
+///                           Defaults to 7,000. A founders' generation runs 10,000, so the burn
+///                           keeps its whole 70% of the fee while the creator takes the Safe's
+///                           30% at the hook. Ignored when QUOTE_FEE_ROUTER names a router.
+///     EXISTING_REGISTRY     a registry to point the factory at instead of seeding a new one, so
+///                           a sibling generation on the same hook prices every quote exactly as
+///                           the current one does. Nothing is written to it; its owner is unchanged.
+///     LAUNCH_FEE            the launch fee to set before the handoff, in the fee token's units.
+///                           Unset leaves the contract's default. 0 opens a free-launch window.
+///     NFT_PROTOCOL_FEE_BPS  the protocol's cut of mints on collections this factory creates,
+///                           set before the handoff. Unset leaves the default (250). 0 hands
+///                           creators every cent of their mints on collections created here.
 ///     ALLOW_MAINNET_DEPLOY  must be true to broadcast on chain 4663. Nothing in this repo's own
 ///                           tooling ever sets it.
 ///     WRITE_DEPLOYMENTS     false to broadcast without touching the record.
@@ -106,6 +122,13 @@ contract DeployQuoteFeeFactory is Script {
     error QuoteRegistryNotWired();
 
     struct Rail {
+        uint96 creatorFeeShareBps;
+        uint256 burnShareBps;
+        address existingRegistry;
+        bool setLaunchFee;
+        uint256 launchFee;
+        bool setNftProtocolFeeBps;
+        uint96 nftProtocolFeeBps;
         address weth;
         address poolManager;
         address hook;
@@ -149,11 +172,18 @@ contract DeployQuoteFeeFactory is Script {
 
         router = r.existingRouter != address(0)
             ? QuoteFeeRouter(payable(r.existingRouter))
-            : new QuoteFeeRouter(IERC20(r.weth), r.buyback, r.safe, r.guardian);
+            : new QuoteFeeRouter(IERC20(r.weth), r.buyback, r.safe, r.guardian, r.burnShareBps);
 
         factory = new QuoteFeeFactory(
-            r.weth, r.poolManager, address(router), r.platformSigner, r.broadcaster
+            r.weth,
+            r.poolManager,
+            address(router),
+            r.platformSigner,
+            r.broadcaster,
+            r.creatorFeeShareBps
         );
+        if (r.setLaunchFee) factory.setLaunchFee(r.launchFee);
+        if (r.setNftProtocolFeeBps) factory.setNftProtocolFeeBps(r.nftProtocolFeeBps);
         factory.setLaunchHook(r.hook);
         // Mirrors `Deploy.s.sol` and `DeployTokenFactory.s.sol`: only a run that deployed the
         // hook itself, and so still owns it, can also admit the factory to it in this broadcast.
@@ -161,18 +191,26 @@ contract DeployQuoteFeeFactory is Script {
             QuoteFeeHook(payable(r.hook)).setLaunchpad(address(factory), true);
         }
 
-        registry = new QuoteRegistry(r.weth, r.weth, r.broadcaster);
-        registry.approveQuote(
-            r.weth, wethEconomics(r.weth, factory.TRADE_FEE_BPS() + factory.MAX_CREATOR_TAX_BPS())
-        );
-        factory.setQuoteRegistry(address(registry));
+        if (r.existingRegistry != address(0)) {
+            // A sibling generation on the same hook reads the registry the current one reads,
+            // so every quote prices exactly as it does today. Nothing here writes to it.
+            registry = QuoteRegistry(r.existingRegistry);
+            factory.setQuoteRegistry(address(registry));
+        } else {
+            registry = new QuoteRegistry(r.weth, r.weth, r.broadcaster);
+            registry.approveQuote(
+                r.weth,
+                wethEconomics(r.weth, factory.TRADE_FEE_BPS() + factory.MAX_CREATOR_TAX_BPS())
+            );
+            factory.setQuoteRegistry(address(registry));
+        }
 
         // The two-step handoff, opened last, exactly where `Deploy.s.sol` and
         // `DeployTokenFactory.s.sol` open theirs: the broadcaster holds both contracts only long
-        // enough to finish wiring them.
+        // enough to finish wiring them. A registry this run did not deploy is not its to hand over.
         if (r.owner != r.broadcaster) {
             factory.transferOwnership(r.owner);
-            registry.transferOwnership(r.owner);
+            if (r.existingRegistry == address(0)) registry.transferOwnership(r.owner);
         }
 
         vm.stopBroadcast();
@@ -223,6 +261,16 @@ contract DeployQuoteFeeFactory is Script {
         }
         r.platformSigner = vm.envAddress("PLATFORM_SIGNER");
         r.owner = vm.envOr("FACTORY_OWNER", r.broadcaster);
+        r.creatorFeeShareBps = uint96(vm.envOr("CREATOR_FEE_SHARE_BPS", uint256(0)));
+        r.burnShareBps = vm.envOr("BURN_SHARE_BPS", uint256(7_000));
+        r.existingRegistry = vm.envOr("EXISTING_REGISTRY", address(0));
+        // Unset reads as the sentinel and leaves the contract's default alone; 0 is a real value.
+        uint256 launchFee = vm.envOr("LAUNCH_FEE", type(uint256).max);
+        r.setLaunchFee = launchFee != type(uint256).max;
+        if (r.setLaunchFee) r.launchFee = launchFee;
+        uint256 nftFee = vm.envOr("NFT_PROTOCOL_FEE_BPS", type(uint256).max);
+        r.setNftProtocolFeeBps = nftFee != type(uint256).max;
+        if (r.setNftProtocolFeeBps) r.nftProtocolFeeBps = uint96(nftFee);
 
         if (r.weth == address(0)) revert DeploymentAddressRequired("WETH");
         if (r.poolManager == address(0)) revert DeploymentAddressRequired("POOL_MANAGER");
@@ -233,6 +281,9 @@ contract DeployQuoteFeeFactory is Script {
         if (r.hook.code.length == 0) revert NoCodeAt(r.hook);
         if (r.existingRouter != address(0) && r.existingRouter.code.length == 0) {
             revert NoCodeAt(r.existingRouter);
+        }
+        if (r.existingRegistry != address(0) && r.existingRegistry.code.length == 0) {
+            revert NoCodeAt(r.existingRegistry);
         }
         if (uint160(r.hook) & HOOK_FLAG_MASK != HOOK_FLAGS) revert HookAddressInvalid(r.hook);
         if (address(QuoteFeeHook(payable(r.hook)).POOL_MANAGER()) != r.poolManager) {
@@ -274,6 +325,10 @@ contract DeployQuoteFeeFactory is Script {
         console2.log("quoteFeeFactory ", address(factory));
         console2.log("quoteFeeRouter  ", address(router));
         console2.log("quoteFeeRegistry", address(registry));
+        console2.log("creatorFeeShareBps", factory.LP_FEE_CREATOR_BPS());
+        console2.log("routerBurnShareBps", router.BURN_SHARE_BPS());
+        console2.log("launchFee", factory.launchFee());
+        console2.log("nftProtocolFeeBps", factory.nftProtocolFeeBps());
         console2.log("launchpadAdmitted", launchpadAdmitted);
         if (!launchpadAdmitted) {
             console2.log("LAUNCHPAD NOT YET ADMITTED. No launch can be created until this is sent:");
@@ -289,7 +344,11 @@ contract DeployQuoteFeeFactory is Script {
             );
         }
         if (r.owner != r.broadcaster) {
-            console2.log("ACCEPT OWNERSHIP: acceptOwnership() on the factory and the registry,");
+            console2.log(
+                r.existingRegistry == address(0)
+                    ? "ACCEPT OWNERSHIP: acceptOwnership() on the factory and the registry,"
+                    : "ACCEPT OWNERSHIP: acceptOwnership() on the factory (the registry was not this run's to hand over),"
+            );
             console2.log("  sent by", r.owner);
         }
 

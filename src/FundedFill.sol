@@ -34,6 +34,7 @@ struct FundedFillInit {
     uint256 feeBudget;
     uint64 publicUntil;
     uint64 deadline;
+    bool launchNow;
 }
 
 interface IFundedFillCoordinator {
@@ -79,6 +80,7 @@ contract FundedFill is ReentrancyGuard {
     uint256 public immutable FEE_BUDGET;
     uint64 public immutable PUBLIC_UNTIL;
     uint64 public immutable DEADLINE;
+    bool public immutable LAUNCH_NOW;
 
     Status private _stored;
     address public locker;
@@ -111,6 +113,7 @@ contract FundedFill is ReentrancyGuard {
 
     error NotCreator();
     error NotKeeper();
+    error NotCoordinator();
     error NotFilling();
     error NotFull();
     error NotOpened();
@@ -146,8 +149,11 @@ contract FundedFill is ReentrancyGuard {
         TARGET = init.target;
         MIN_TOKENS_OUT = init.minTokensOut;
         FEE_BUDGET = init.feeBudget;
-        PUBLIC_UNTIL = init.publicUntil;
+        // Launch now closes the window in the creation block, so the fill is Full as soon as the
+        // coordinator credits the opening buy and the wallet cap never applies.
+        PUBLIC_UNTIL = init.launchNow ? uint64(block.timestamp) : init.publicUntil;
         DEADLINE = init.deadline;
+        LAUNCH_NOW = init.launchNow;
     }
 
     receive() external payable { }
@@ -178,6 +184,18 @@ contract FundedFill is ReentrancyGuard {
             (bool ok,) = msg.sender.call{ value: msg.value - accepted }("");
             if (!ok) revert TransferFailed();
         }
+    }
+
+    /// The coordinator has already moved the whole opening buy in beside the inventory. Only the
+    /// balance floor is checked here: the delta was verified by the move, and a donation to the
+    /// predicted address may sit on top of it.
+    function creditOpening(address account, uint256 amount) external nonReentrant {
+        if (msg.sender != COORDINATOR) revert NotCoordinator();
+        if (!LAUNCH_NOW || _stored != Status.Filling || totalDeposited != 0) revert NotFilling();
+        if (amount != TARGET) revert WrongPayment();
+        uint256 floor = amount + (QUOTE == FEE_TOKEN ? FEE_BUDGET : 0);
+        if (IERC20(QUOTE).balanceOf(address(this)) < floor) revert WrongPayment();
+        _book(account, amount);
     }
 
     function withdraw(uint256 amount) external nonReentrant {

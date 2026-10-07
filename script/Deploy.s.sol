@@ -831,7 +831,11 @@ contract Deploy is Script {
         if (s.decimals == 0 || s.decimals > 18) {
             revert QuoteDecimalsOutOfRange(s.quote, s.decimals);
         }
+        // A tenth of a whole unit, not a whole one: the live WETH rows open at 0.90 and 0.288
+        // (2026-09-24), and the mistake this floor exists to catch, a row written in wei for an
+        // asset with six decimals, is fifteen orders of magnitude below either.
         uint256 unit = 10 ** s.decimals;
+        uint256 floor = unit / 10;
         uint256 ceiling = MAX_PHANTOM_UNITS * unit;
         if (s.phantomQuote == 0 || s.graduationThreshold == 0 || s.standalonePhantomQuote == 0) {
             revert QuoteEconomicsOutOfBand(s.quote, "every reserve must be non-zero");
@@ -839,10 +843,10 @@ contract Deploy is Script {
         if (s.minPriceQuote == 0) {
             revert QuoteEconomicsOutOfBand(s.quote, "minPriceQuote must be non-zero");
         }
-        if (s.phantomQuote < unit || s.phantomQuote > ceiling) {
+        if (s.phantomQuote < floor || s.phantomQuote > ceiling) {
             revert QuoteEconomicsOutOfBand(s.quote, "phantomQuote is not a plausible size");
         }
-        if (s.standalonePhantomQuote < unit || s.standalonePhantomQuote > ceiling) {
+        if (s.standalonePhantomQuote < floor || s.standalonePhantomQuote > ceiling) {
             revert QuoteEconomicsOutOfBand(
                 s.quote, "standalonePhantomQuote is not a plausible size"
             );

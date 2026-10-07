@@ -70,6 +70,13 @@ contract QuoteFeeHook is ILaunchHook, IUnlockCallback, Ownable2Step, ReentrancyG
     /// 200, matching the v4 pools already indexed on this chain, and the only spacing a Ripples
     /// pool uses. The design doc records what its 2% grid costs the opening price.
     int24 public constant TICK_SPACING = 200;
+    /// How far past its target a curve continues before it ends, in basis points of the target:
+    /// a tenth of the raise again. With the range continuing past the target, the buy that crosses
+    /// it is an ordinary in-range swap for any router, the raise reads as ready from that block,
+    /// and the settlement retires whatever the headroom did not sell. Sized so that one block of
+    /// buying at the top cannot exhaust it before a keeper settles, and small enough that the
+    /// tokens it holds come out of the reserve the permanent position would otherwise pair.
+    uint16 public constant HEADROOM_BPS = 1_000;
     /// Where an opening tax taken in the launch token goes. Claiming it performs the burn. Kept
     /// for a launch that still opens with a token-denominated snipe rate; this hook's own fee and
     /// creator tax never land here, because neither is ever taken in the launch token.
@@ -301,7 +308,9 @@ contract QuoteFeeHook is ILaunchHook, IUnlockCallback, Ownable2Step, ReentrancyG
             int24 tickUpper,
             uint128 liquidity,
             uint256 tokenAmount
-        ) = SeedMath.plan(vQuoteInit, vTokenInit, targetQuote, TICK_SPACING, tokenIsCurrency0);
+        ) = SeedMath.planWithHeadroom(
+            vQuoteInit, vTokenInit, targetQuote, HEADROOM_BPS, TICK_SPACING, tokenIsCurrency0
+        );
         plan = SeedPlan({
             sqrtPriceX96: sqrtPriceX96,
             tickLower: tickLower,

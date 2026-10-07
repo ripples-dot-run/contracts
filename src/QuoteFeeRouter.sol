@@ -39,7 +39,11 @@ contract QuoteFeeRouter is ReentrancyGuard {
 
     /// The share that buys and burns. A real constant: no function on this contract can change
     /// it, and there is no owner to call one if there were.
-    uint256 public constant BURN_SHARE_BPS = 7_000;
+    /// The buyback's share of everything routed here, fixed at construction. 7,000 is the fee
+    /// rule's router (70% burned, 30% to the Safe). A founders' generation runs its own router at
+    /// 10,000: its factory hands the creator the treasury's slice of the fee at the hook, and the
+    /// rest of the fee, the burn's 70%, reaches this router and goes to the buyback in full.
+    uint256 public immutable BURN_SHARE_BPS;
     uint256 private constant BPS_DENOMINATOR = 10_000;
 
     /// The asset every trade's fee arrives in. Routed by the split below, never swept.
@@ -61,6 +65,7 @@ contract QuoteFeeRouter is ReentrancyGuard {
 
     error NothingToRoute();
     error ZeroAddress();
+    error InvalidShare();
     error DuplicateDestination();
     error NativeTransferFailed();
     error NotGuardian();
@@ -70,7 +75,13 @@ contract QuoteFeeRouter is ReentrancyGuard {
     event NativeRouted(address indexed destination, uint256 amount);
     event SweptUnknown(address indexed asset, address indexed to, uint256 amount);
 
-    constructor(IERC20 quote_, address buyback_, address safe_, address guardian_) {
+    constructor(
+        IERC20 quote_,
+        address buyback_,
+        address safe_,
+        address guardian_,
+        uint256 burnShareBps_
+    ) {
         if (
             address(quote_) == address(0) || buyback_ == address(0) || safe_ == address(0)
                 || guardian_ == address(0)
@@ -78,10 +89,12 @@ contract QuoteFeeRouter is ReentrancyGuard {
         // Both destinations are real recipients of a real split; the same address in both slots
         // is certainly a wiring mistake, not a policy anyone would choose on purpose.
         if (buyback_ == safe_) revert DuplicateDestination();
+        if (burnShareBps_ > BPS_DENOMINATOR) revert InvalidShare();
         QUOTE = quote_;
         BUYBACK = buyback_;
         SAFE = safe_;
         GUARDIAN = guardian_;
+        BURN_SHARE_BPS = burnShareBps_;
     }
 
     modifier onlyGuardian() {
@@ -156,7 +169,7 @@ contract QuoteFeeRouter is ReentrancyGuard {
     /// `LaunchHook._settle`'s treasury leg already use, so the odd unit on a routed amount that
     /// does not split evenly always lands with the party taking "the rest" rather than the party
     /// taking a named percentage.
-    function _split(uint256 amount) private pure returns (uint256 toBuyback, uint256 toSafe) {
+    function _split(uint256 amount) private view returns (uint256 toBuyback, uint256 toSafe) {
         toBuyback = (amount * BURN_SHARE_BPS) / BPS_DENOMINATOR;
         toSafe = amount - toBuyback;
     }

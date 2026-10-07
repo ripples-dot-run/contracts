@@ -30,6 +30,8 @@ struct FundedAssetRegistration {
     address bridge;
     address token;
     address creator;
+    /// Who may create and pay for the opening buy in the creator's place, or zero.
+    address executor;
     uint256 globalSupply;
     uint256 inventory;
     uint256 allocation;
@@ -43,6 +45,7 @@ struct FundedFillConfig {
     uint64 publicUntil;
     uint64 deadline;
     bool routeToHolders;
+    bool launchNow;
 }
 
 /// The registrar must authenticate the complete cross-chain plan and its remote provenance.
@@ -68,6 +71,8 @@ contract FundedFillCoordinator is IFundedFillCoordinator, ReentrancyGuard {
     address public immutable FEE_TOKEN;
     bool public immutable NATIVE_WRAP;
     address public immutable HOLDER_FACTORY;
+    /// The home-chain launcher that creates a v4 launch's home fill in the creator's name; zero before v4.
+    address public immutable LAUNCHER;
 
     mapping(bytes32 assetId => FundedAssetRegistration) private _assets;
     mapping(bytes32 assetId => bytes32) public tokenCodeHash;
@@ -102,7 +107,8 @@ contract FundedFillCoordinator is IFundedFillCoordinator, ReentrancyGuard {
         address policy,
         address marketFactory,
         bool nativeWrap,
-        address holderFactory
+        address holderFactory,
+        address launcher
     ) {
         if (
             registrar.code.length == 0 || keeper == address(0) || policy.code.length == 0
@@ -125,6 +131,7 @@ contract FundedFillCoordinator is IFundedFillCoordinator, ReentrancyGuard {
             ) revert InvalidBinding();
         }
         HOLDER_FACTORY = holderFactory;
+        LAUNCHER = launcher;
     }
 
     function asset(bytes32 assetId) external view returns (FundedAssetRegistration memory) {
@@ -192,7 +199,15 @@ contract FundedFillCoordinator is IFundedFillCoordinator, ReentrancyGuard {
     ) external nonReentrant returns (address fill) {
         _checkFactory();
         FundedAssetRegistration memory registered = _assets[assetId];
-        if (registered.creator != msg.sender) revert WrongCreator();
+        // The creator, whoever the plan named to act for them away from home, or the home-chain
+        // launcher, which only ever acts in a transaction the creator sent.
+        if (
+            registered.creator != msg.sender
+                && (registered.executor == address(0) || registered.executor != msg.sender)
+                && (LAUNCHER == address(0) || LAUNCHER != msg.sender)
+        ) {
+            revert WrongCreator();
+        }
         if (opened[assetId]) revert AssetUnavailable();
         address previous = activeFill[assetId];
         if (previous != address(0)) {
@@ -209,7 +224,7 @@ contract FundedFillCoordinator is IFundedFillCoordinator, ReentrancyGuard {
             key: config.key,
             assetId: assetId,
             paramsHash: keccak256(abi.encode(p, np, link)),
-            creator: msg.sender,
+            creator: registered.creator,
             token: registered.token,
             quote: p.quote,
             feeToken: FEE_TOKEN,
@@ -223,7 +238,8 @@ contract FundedFillCoordinator is IFundedFillCoordinator, ReentrancyGuard {
             minTokensOut: config.minTokensOut,
             feeBudget: config.feeBudget,
             publicUntil: config.publicUntil,
-            deadline: config.deadline
+            deadline: config.deadline,
+            launchNow: config.launchNow
         });
         fill = FundedFillDeployer.deploy(init);
         isFill[fill] = true;
@@ -239,6 +255,10 @@ contract FundedFillCoordinator is IFundedFillCoordinator, ReentrancyGuard {
         MARKET_FACTORY.commitPlan(config.key, commitment);
         _moveExact(registered.token, msg.sender, fill, registered.inventory);
         _moveExact(FEE_TOKEN, msg.sender, fill, config.feeBudget);
+        if (config.launchNow) {
+            _moveExact(p.quote, msg.sender, fill, config.target);
+            FundedFill(payable(fill)).creditOpening(registered.creator, config.target);
+        }
         emit FillCreated(config.key, assetId, fill, msg.sender);
     }
 
@@ -334,11 +354,14 @@ contract FundedFillCoordinator is IFundedFillCoordinator, ReentrancyGuard {
         FundedLink calldata link
     ) private view {
         if (config.key == bytes32(0) || fillOf[config.key] != address(0)) revert FillExists();
+        // Launch now has no public window: the fill takes the creator's whole buy at creation.
+        bool badWindow = config.launchNow
+            ? config.publicUntil != 0
+            : (config.publicUntil < block.timestamp + 10 minutes
+                    || config.publicUntil > config.deadline);
         if (
-            config.deadline < block.timestamp + 10 minutes
-                || config.deadline > block.timestamp + 1 days
-                || config.publicUntil < block.timestamp + 10 minutes
-                || config.publicUntil > config.deadline || config.target < 4
+            badWindow || config.deadline < block.timestamp + 10 minutes
+                || config.deadline > block.timestamp + 1 days || config.target < 4
                 || config.target > Math.mulDiv(p.graduationQuote, 4_000, 10_000)
                 || config.minTokensOut == 0 || config.feeBudget < launchFee()
                 || (config.routeToHolders && HOLDER_FACTORY == address(0))

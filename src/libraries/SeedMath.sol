@@ -119,6 +119,98 @@ library SeedMath {
         if (tokenAmount > uint256(uint128(type(int128).max))) revert SeedTooLarge();
     }
 
+    /// The most a position may be sized past its target: half the raise again. A ceiling on a
+    /// generation's constant, not a knob a launch turns.
+    uint16 internal constant MAX_HEADROOM_BPS = 5_000;
+    /// The position was asked to hold more past its target than the library allows.
+    error HeadroomTooLarge();
+
+    /// @notice The position a launch opens, continued past its target.
+    ///
+    /// `plan` above ends the range where the raise reaches `graduationQuote`. `plan` itself is
+    /// kept byte for byte: `LaunchHook` is live, its creation code is pinned, and every pool keyed
+    /// to it trades the range `plan` describes.
+    ///
+    /// This one sizes the same curve `graduationQuote * headroomBps / 10_000` of quote further.
+    /// Crossing the target is then an ordinary in-range swap for any router, the raise reads as
+    /// ready from that block, and the settlement retires whatever the headroom did not sell. The
+    /// liquidity is the curve's own, sized for the whole range, so the opening tick and the price
+    /// schedule up to the target are what `plan` would have given, and the target is reached
+    /// strictly before the end: a full traverse takes in the headroom on top of it, which is far
+    /// more than the outward tick rounding, under a spacing at each end, could cost.
+    ///
+    /// @param headroomBps How far past the target the position continues, in basis points of
+    ///        `graduationQuote`. Zero reproduces `plan`.
+    function planWithHeadroom(
+        uint256 vQuoteInit,
+        uint256 vTokenInit,
+        uint256 graduationQuote,
+        uint16 headroomBps,
+        int24 tickSpacing,
+        bool tokenIsCurrency0
+    )
+        internal
+        pure
+        returns (
+            uint160 sqrtPriceX96,
+            int24 tickLower,
+            int24 tickUpper,
+            uint128 liquidity,
+            uint256 tokenAmount
+        )
+    {
+        if (vQuoteInit == 0 || vTokenInit == 0 || graduationQuote == 0) {
+            revert ZeroReserves();
+        }
+        if (headroomBps > MAX_HEADROOM_BPS) revert HeadroomTooLarge();
+        // The raise the position is sized for: the target, plus the headroom past it.
+        uint256 endQuote = graduationQuote + Math.mulDiv(graduationQuote, headroomBps, 10_000);
+        (tickLower, tickUpper) =
+            _range(vQuoteInit, vTokenInit, endQuote, tickSpacing, tokenIsCurrency0);
+
+        uint160 sqrtAX96 = TickMath.getSqrtPriceAtTick(tickLower);
+        uint160 sqrtBX96 = TickMath.getSqrtPriceAtTick(tickUpper);
+        // Single sided, exactly as `plan`: the pool opens at the end of the range the token
+        // occupies, so the position is pure launch token.
+        sqrtPriceX96 = tokenIsCurrency0 ? sqrtAX96 : sqrtBX96;
+
+        liquidity = _liquidityForRaise(sqrtAX96, sqrtBX96, endQuote, tokenIsCurrency0);
+        if (quoteAcross(sqrtAX96, sqrtBX96, liquidity, !tokenIsCurrency0) < endQuote) {
+            revert RaiseUnreachable();
+        }
+
+        tokenAmount = tokenIsCurrency0
+            ? SqrtPriceMath.getAmount0Delta(sqrtAX96, sqrtBX96, liquidity, true)
+            : SqrtPriceMath.getAmount1Delta(sqrtAX96, sqrtBX96, liquidity, true);
+        if (tokenAmount > uint256(uint128(type(int128).max))) revert SeedTooLarge();
+    }
+
+    /// The two ends of a curve sized for `endQuote`, as aligned ticks in the pool's own
+    /// orientation. The far end's price is the launch price scaled by
+    /// `((vQuoteInit + endQuote) / vQuoteInit)^2`, so its square root is the launch price's
+    /// square root scaled by that ratio once. Both ends round outward in the token's price
+    /// direction, as `plan` rounds them.
+    function _range(
+        uint256 vQuoteInit,
+        uint256 vTokenInit,
+        uint256 endQuote,
+        int24 tickSpacing,
+        bool tokenIsCurrency0
+    ) private pure returns (int24 tickLower, int24 tickUpper) {
+        if (tokenIsCurrency0) {
+            uint160 sqrtLaunchX96 = PoolMath.initialSqrtPriceX96(vTokenInit, vQuoteInit);
+            tickLower = _floorTick(sqrtLaunchX96, tickSpacing);
+            tickUpper =
+                _ceilTick(_scale(sqrtLaunchX96, vQuoteInit + endQuote, vQuoteInit), tickSpacing);
+        } else {
+            uint160 sqrtLaunchX96 = PoolMath.initialSqrtPriceX96(vQuoteInit, vTokenInit);
+            tickLower =
+                _floorTick(_scale(sqrtLaunchX96, vQuoteInit, vQuoteInit + endQuote), tickSpacing);
+            tickUpper = _ceilTick(sqrtLaunchX96, tickSpacing);
+        }
+        if (tickLower >= tickUpper) revert RangeTooNarrow();
+    }
+
     /// @notice The quote a position holds at `sqrtPriceX96`, which is the raise so far. Rounded
     ///         down, the way v4 pays a withdrawal, so the figure a threshold is tested against is
     ///         never more than the position could hand back.

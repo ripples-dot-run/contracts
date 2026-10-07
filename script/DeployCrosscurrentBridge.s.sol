@@ -5,6 +5,7 @@ import { Script, console2 } from "forge-std/Script.sol";
 import { VmSafe } from "forge-std/Vm.sol";
 import { BridgeBytecode } from "../src/crosscurrent/BridgeBytecode.sol";
 import { BridgeDeployer } from "../src/crosscurrent/BridgeDeployer.sol";
+import { CrosscurrentLauncher } from "../src/crosscurrent/CrosscurrentLauncher.sol";
 import { BridgeMesh, CrosscurrentRegistrar } from "../src/crosscurrent/CrosscurrentRegistrar.sol";
 import { BridgePath } from "../src/crosscurrent/SealedOFTConfig.sol";
 import { FundedFillCoordinator } from "../src/FundedFillCoordinator.sol";
@@ -72,7 +73,9 @@ contract DeployCrosscurrentBridge is Script {
     uint256 internal constant ARC_MAINNET = 5042;
     uint256 internal constant ARC_TESTNET = 5042002;
     string internal constant DEPLOYMENTS = "./deployments.json";
-    string internal constant CREATION_CODE = "./deployments/crosscurrent-bridge-creation-code.json";
+    // The v4 record. The live v3 API boots on ./deployments/crosscurrent-bridge-creation-code.json (its own
+    // bytes, path-dependent) until the v4 release is current; the two live side by side.
+    string internal constant CREATION_CODE = "./deployments/crosscurrent-bridge-creation-code-v4.json";
     address internal constant ARB_SYS = 0x0000000000000000000000000000000000000064;
     uint256 internal constant ARB_SYS_GAS = 100_000;
     uint32 internal constant MAX_MESSAGE_SIZE = 10_000;
@@ -121,6 +124,7 @@ contract DeployCrosscurrentBridge is Script {
         address registrar;
         address coordinator;
         address marketFactory;
+        address launcher;
     }
 
     error MainnetNotAuthorized();
@@ -135,22 +139,31 @@ contract DeployCrosscurrentBridge is Script {
     function run() external returns (CrosscurrentRegistrar registrar) {
         Plan memory plan = preflight();
         checkOtherChain(plan);
-        if (isMainnet(block.chainid) && _isBroadcast() && !vm.envOr("ALLOW_MAINNET_DEPLOY", false)) {
+        if (isMainnet(block.chainid) && _isBroadcast() && !vm.envOr("ALLOW_MAINNET_DEPLOY", false))
+        {
             revert MainnetNotAuthorized();
         }
 
         vm.startBroadcast();
-        registrar = new CrosscurrentRegistrar(plan.mesh, plan.policy, plan.settings.authorizer);
+        registrar = new CrosscurrentRegistrar(
+            plan.mesh, plan.policy, plan.settings.authorizer, plan.launcher
+        );
         FundedFillCoordinator coordinator = new FundedFillCoordinator(
             address(registrar),
             plan.settings.keeper,
             plan.settings.policyFactory,
             plan.marketFactory,
             plan.home.nativeWrap,
-            plan.settings.holderFactory
+            plan.settings.holderFactory,
+            plan.launcher
         );
         FundedTokenLaunchFactory marketFactory =
             new FundedTokenLaunchFactory(plan.settings.policyFactory, address(coordinator));
+        // The v4 home-chain launcher: one creator transaction sends the two remote inventories,
+        // registers, pays the executor and creates the home fill. Both chains deploy one, since
+        // either can be a launch's home.
+        CrosscurrentLauncher launcher =
+            new CrosscurrentLauncher(address(registrar), address(coordinator));
         vm.stopBroadcast();
 
         if (address(registrar) != plan.registrar) {
@@ -162,6 +175,9 @@ contract DeployCrosscurrentBridge is Script {
         if (address(marketFactory) != plan.marketFactory) {
             revert PredictionFailed("marketFactory", plan.marketFactory, address(marketFactory));
         }
+        if (address(launcher) != plan.launcher) {
+            revert PredictionFailed("launcher", plan.launcher, address(launcher));
+        }
         uint256 deployBlock = deployHeight();
 
         console2.log("network", plan.home.network);
@@ -169,6 +185,7 @@ contract DeployCrosscurrentBridge is Script {
         console2.log("registrar", address(registrar));
         console2.log("coordinator", address(coordinator));
         console2.log("marketFactory", address(marketFactory));
+        console2.log("launcher", address(launcher));
         console2.log("meshHash");
         console2.logBytes32(registrar.MESH_HASH());
         console2.log("accountNonce", plan.settings.accountNonce);
@@ -178,7 +195,8 @@ contract DeployCrosscurrentBridge is Script {
 
         string memory record = recordJson(plan, deployBlock);
         if (_isBroadcast() && vm.envOr("WRITE_DEPLOYMENTS", true)) {
-            string memory recordPath = string.concat("./deployments/crosscurrent-bridge-", plan.home.network, ".json");
+            string memory recordPath =
+                string.concat("./deployments/crosscurrent-bridge-", plan.home.network, ".json");
             vm.writeJson(record, recordPath);
             vm.writeJson(creationCodeJson(), CREATION_CODE);
             console2.log("written to", recordPath);
@@ -228,7 +246,9 @@ contract DeployCrosscurrentBridge is Script {
         if (s.policyFactory.code.length == 0) revert NoCodeAt("policyFactory", s.policyFactory);
         if (plan.home.endpoint.code.length == 0) revert NoCodeAt("endpoint", plan.home.endpoint);
         if (s.holderFactory != address(0)) {
-            if (s.holderFactory.code.length == 0) revert NoCodeAt("holderFactory", s.holderFactory);
+            if (s.holderFactory.code.length == 0) {
+                revert NoCodeAt("holderFactory", s.holderFactory);
+            }
             address hook = IBridgePolicyReads(s.holderFactory).HOOK();
             address launchHook = IBridgePolicyReads(s.policyFactory).launchHook();
             if (hook != launchHook) revert HookMismatch(s.holderFactory, hook, launchHook);
@@ -238,8 +258,11 @@ contract DeployCrosscurrentBridge is Script {
         plan.registrar = vm.computeCreateAddress(s.deployer, s.localNonce);
         plan.coordinator = vm.computeCreateAddress(s.deployer, s.localNonce + 1);
         plan.marketFactory = vm.computeCreateAddress(s.deployer, s.localNonce + 2);
-        address otherRegistrar = vm.computeCreateAddress(s.deployer, s.otherNonce + s.linkedLibraries);
-        address otherCoordinator = vm.computeCreateAddress(s.deployer, s.otherNonce + s.linkedLibraries + 1);
+        plan.launcher = vm.computeCreateAddress(s.deployer, s.localNonce + 3);
+        address otherRegistrar =
+            vm.computeCreateAddress(s.deployer, s.otherNonce + s.linkedLibraries);
+        address otherCoordinator =
+            vm.computeCreateAddress(s.deployer, s.otherNonce + s.linkedLibraries + 1);
 
         Wiring memory rh = plan.home.local == 0 ? plan.home : plan.other;
         Wiring memory arc = plan.home.local == 0 ? plan.other : plan.home;
@@ -271,15 +294,18 @@ contract DeployCrosscurrentBridge is Script {
         returns (BridgePath[2] memory paths)
     {
         uint64 homeConfirmations = confirmationsFor(home.chainId, s);
-        paths[0] = bridgePath(home, solanaEid(home.chainId), homeConfirmations, s.solanaConfirmations);
-        paths[1] = bridgePath(home, other.eid, homeConfirmations, confirmationsFor(other.chainId, s));
+        paths[0] =
+            bridgePath(home, solanaEid(home.chainId), homeConfirmations, s.solanaConfirmations);
+        paths[1] =
+            bridgePath(home, other.eid, homeConfirmations, confirmationsFor(other.chainId, s));
     }
 
-    function bridgePath(Wiring memory home, uint32 eid, uint64 sendConfirmations, uint64 receiveConfirmations)
-        internal
-        pure
-        returns (BridgePath memory)
-    {
+    function bridgePath(
+        Wiring memory home,
+        uint32 eid,
+        uint64 sendConfirmations,
+        uint64 receiveConfirmations
+    ) internal pure returns (BridgePath memory) {
         return BridgePath({
             eid: eid,
             peer: bytes32(0),
@@ -297,7 +323,8 @@ contract DeployCrosscurrentBridge is Script {
     }
 
     function confirmationsFor(uint256 chainId, Settings memory s) internal pure returns (uint64) {
-        return chainId == RH_MAINNET || chainId == RH_TESTNET ? s.rhConfirmations : s.arcConfirmations;
+        return
+            chainId == RH_MAINNET || chainId == RH_TESTNET ? s.rhConfirmations : s.arcConfirmations;
     }
 
     function solanaEid(uint256 chainId) internal pure returns (uint32) {
@@ -316,14 +343,21 @@ contract DeployCrosscurrentBridge is Script {
         uint256 home = vm.activeFork();
         vm.createSelectFork(rpc);
         if (block.chainid != plan.other.chainId) revert OtherChainMismatch("chain id");
-        address otherRegistrar = plan.home.local == 0 ? plan.mesh.arcFactory : plan.mesh.robinhoodFactory;
+        address otherRegistrar =
+            plan.home.local == 0 ? plan.mesh.arcFactory : plan.mesh.robinhoodFactory;
         if (otherRegistrar.code.length != 0) {
             bytes32 expected = keccak256(abi.encode(plan.mesh, plan.settings.authorizer));
-            if (IBridgePolicyReads(otherRegistrar).MESH_HASH() != expected) revert OtherChainMismatch("mesh hash");
+            if (IBridgePolicyReads(otherRegistrar).MESH_HASH() != expected) {
+                revert OtherChainMismatch("mesh hash");
+            }
             console2.log("other chain registrar answers this mesh", otherRegistrar);
         } else {
-            if (accountNonce(plan.settings.deployer) != plan.settings.otherNonce) revert OtherChainMismatch("nonce");
-            console2.log("other chain is undeployed at the promised nonce", plan.settings.otherNonce);
+            if (accountNonce(plan.settings.deployer) != plan.settings.otherNonce) {
+                revert OtherChainMismatch("nonce");
+            }
+            console2.log(
+                "other chain is undeployed at the promised nonce", plan.settings.otherNonce
+            );
         }
         vm.selectFork(home);
     }
@@ -332,7 +366,10 @@ contract DeployCrosscurrentBridge is Script {
     ///         the artifacts this build produced have to be that code, or the API would hand the
     ///         registrar bytecode it refuses.
     function checkCreationCode() public view {
-        if (keccak256(vm.getCode("CrosscurrentAdapter.sol:CrosscurrentAdapter")) != BridgeBytecode.ADAPTER) {
+        if (
+            keccak256(vm.getCode("CrosscurrentAdapter.sol:CrosscurrentAdapter"))
+                != BridgeBytecode.ADAPTER
+        ) {
             revert CreationCodeDrift("adapter");
         }
         if (keccak256(vm.getCode("CrosscurrentOFT.sol:CrosscurrentOFT")) != BridgeBytecode.OFT) {
@@ -342,7 +379,9 @@ contract DeployCrosscurrentBridge is Script {
 
     function creationCodeJson() public returns (string memory) {
         string memory json = "creationCode";
-        vm.serializeBytes(json, "adapter", vm.getCode("CrosscurrentAdapter.sol:CrosscurrentAdapter"));
+        vm.serializeBytes(
+            json, "adapter", vm.getCode("CrosscurrentAdapter.sol:CrosscurrentAdapter")
+        );
         return vm.serializeBytes(json, "oft", vm.getCode("CrosscurrentOFT.sol:CrosscurrentOFT"));
     }
 
@@ -360,7 +399,8 @@ contract DeployCrosscurrentBridge is Script {
         vm.serializeBytes32(meshKey, "arcPolicyHash", plan.mesh.arcPolicyHash);
         vm.serializeBytes32(meshKey, "solanaProgram", plan.mesh.solanaProgram);
         vm.serializeBytes32(meshKey, "solanaRegistrar", plan.mesh.solanaRegistrar);
-        string memory meshJson = vm.serializeBytes32(meshKey, "solanaSettingsHash", plan.mesh.solanaSettingsHash);
+        string memory meshJson =
+            vm.serializeBytes32(meshKey, "solanaSettingsHash", plan.mesh.solanaSettingsHash);
 
         string memory policyKey = "wiringRecord";
         vm.serializeAddress(policyKey, "endpoint", plan.home.endpoint);
@@ -394,15 +434,24 @@ contract DeployCrosscurrentBridge is Script {
         vm.serializeUint(out, "otherNonce", plan.settings.otherNonce);
         vm.serializeAddress(out, "registrar", plan.registrar);
         vm.serializeAddress(out, "coordinator", plan.coordinator);
+        // v4: the coordinator admits the plan's executor and the launcher, and the release names
+        // the keeper as that executor on both chains.
+        vm.serializeUint(out, "fillVersion", 4);
+        vm.serializeAddress(out, "launcher", plan.launcher);
+        vm.serializeAddress(out, "executor", plan.settings.keeper);
         vm.serializeAddress(out, "marketFactory", plan.marketFactory);
         vm.serializeAddress(out, "policyFactory", plan.settings.policyFactory);
         vm.serializeAddress(out, "holderRewardsFactory", plan.settings.holderFactory);
         vm.serializeAddress(out, "keeper", plan.settings.keeper);
         vm.serializeAddress(out, "authorizer", plan.settings.authorizer);
         vm.serializeAddress(out, "quote", IBridgePolicyReads(plan.settings.policyFactory).QUOTE());
-        vm.serializeAddress(out, "feeToken", IBridgePolicyReads(plan.settings.policyFactory).FEE_TOKEN());
+        vm.serializeAddress(
+            out, "feeToken", IBridgePolicyReads(plan.settings.policyFactory).FEE_TOKEN()
+        );
         vm.serializeBool(out, "nativeWrap", plan.home.nativeWrap);
-        vm.serializeBytes32(out, "meshHash", keccak256(abi.encode(plan.mesh, plan.settings.authorizer)));
+        vm.serializeBytes32(
+            out, "meshHash", keccak256(abi.encode(plan.mesh, plan.settings.authorizer))
+        );
         vm.serializeBytes32(out, "deployerCodeHash", keccak256(type(BridgeDeployer).creationCode));
         vm.serializeBytes32(out, "adapterCreationCodeHash", BridgeBytecode.ADAPTER);
         vm.serializeBytes32(out, "oftCreationCodeHash", BridgeBytecode.OFT);
@@ -423,7 +472,10 @@ contract DeployCrosscurrentBridge is Script {
             c.sendLibrary = 0xC39161c743D0307EB9BCc9FEF03eeb9Dc4802de7;
             c.receiveLibrary = 0xe1844c5D63a9543023008D332Bd3d2e6f1FE1043;
             c.executor = 0x4208D6E27538189bB48E603D6123A94b8Abe0A0b;
-            c.dvns = [0x0Ffe02DF012299A370D5dd69298A5826EAcaFdF8, 0xd01ae6905d48315f7bE10C7330aeCF8360Ef5b12];
+            c.dvns = [
+                0x0Ffe02DF012299A370D5dd69298A5826EAcaFdF8,
+                0xd01ae6905d48315f7bE10C7330aeCF8360Ef5b12
+            ];
             c.nativeWrap = true;
             c.network = "robinhood-mainnet";
             c.recordFile = DEPLOYMENTS;
@@ -435,7 +487,10 @@ contract DeployCrosscurrentBridge is Script {
             c.sendLibrary = 0xC39161c743D0307EB9BCc9FEF03eeb9Dc4802de7;
             c.receiveLibrary = 0xe1844c5D63a9543023008D332Bd3d2e6f1FE1043;
             c.executor = 0x4208D6E27538189bB48E603D6123A94b8Abe0A0b;
-            c.dvns = [0x9E0E95Ede70F680f74480b510FF9f45C70e3da80, 0xa2447e5B58D357c49Bf74B50B14421e6A100e525];
+            c.dvns = [
+                0x9E0E95Ede70F680f74480b510FF9f45C70e3da80,
+                0xa2447e5B58D357c49Bf74B50B14421e6A100e525
+            ];
             c.nativeWrap = false;
             c.network = "arc-mainnet";
             c.recordFile = "./deployments/arc-mainnet.json";
@@ -495,7 +550,11 @@ contract DeployCrosscurrentBridge is Script {
 
     /// @notice One address the record carries, or zero when the key is absent or null. Probed
     ///         rather than parsed, because `vm.parseJsonAddress` reverts on `null`.
-    function recordedAddress(string memory record, string memory path) public view returns (address) {
+    function recordedAddress(string memory record, string memory path)
+        public
+        view
+        returns (address)
+    {
         if (!vm.keyExistsJson(record, path)) return address(0);
         bytes memory value = vm.parseJson(record, path);
         if (value.length != 32) return address(0);
@@ -511,7 +570,9 @@ contract DeployCrosscurrentBridge is Script {
             "eth_getTransactionCount", string.concat("[\"", vm.toString(account), "\",\"latest\"]")
         );
         uint256 value;
-        for (uint256 i = 0; i < answer.length; i++) value = (value << 8) | uint8(answer[i]);
+        for (uint256 i = 0; i < answer.length; i++) {
+            value = (value << 8) | uint8(answer[i]);
+        }
         return value;
     }
 
