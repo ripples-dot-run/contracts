@@ -92,13 +92,19 @@ Holders, agents and Wake.
 | Shared wake factory (WakeSplitFactory) | [`0xa19D01D2F72c0981Cd73755a8Fb60B33B1837090`](https://robinhoodchain.blockscout.com/address/0xa19D01D2F72c0981Cd73755a8Fb60B33B1837090) |
 | Stock link registry | [`0x471e818eF4bE09495593aaDC62c218E0D035fC34`](https://robinhoodchain.blockscout.com/address/0x471e818eF4bE09495593aaDC62c218E0D035fC34) |
 
-Bridged Crosscurrents.
+Bridged Crosscurrents. A bridged token moves through the release that made it, so the earlier releases stay listed.
 
 | | |
 | --- | --- |
-| Registrar | [`0x50119139f366E1932EAc0c0d955E5b69979EC4d7`](https://robinhoodchain.blockscout.com/address/0x50119139f366E1932EAc0c0d955E5b69979EC4d7) |
-| Coordinator | [`0xb9F2554Df52928Db76C475BE25c993733900De7c`](https://robinhoodchain.blockscout.com/address/0xb9F2554Df52928Db76C475BE25c993733900De7c) |
-| Market factory | [`0xF64d6f50f884eFeC402063cEDd648A8E70fb50Df`](https://robinhoodchain.blockscout.com/address/0xF64d6f50f884eFeC402063cEDd648A8E70fb50Df) |
+| Registrar | [`0xc88FB0F529F45612614f1FA26Da1B74e861E12Db`](https://robinhoodchain.blockscout.com/address/0xc88FB0F529F45612614f1FA26Da1B74e861E12Db) |
+| Coordinator | [`0x5da1e60ad67842Bdb020D795fD9a12A0a6C9782D`](https://robinhoodchain.blockscout.com/address/0x5da1e60ad67842Bdb020D795fD9a12A0a6C9782D) |
+| Market factory | [`0x00c36776E5D3e9d0a825521C8e7231c5E10450b3`](https://robinhoodchain.blockscout.com/address/0x00c36776E5D3e9d0a825521C8e7231c5E10450b3) |
+| Registrar, earlier release | [`0x50119139f366E1932EAc0c0d955E5b69979EC4d7`](https://robinhoodchain.blockscout.com/address/0x50119139f366E1932EAc0c0d955E5b69979EC4d7) |
+| Coordinator, earlier release | [`0xb9F2554Df52928Db76C475BE25c993733900De7c`](https://robinhoodchain.blockscout.com/address/0xb9F2554Df52928Db76C475BE25c993733900De7c) |
+| Market factory, earlier release | [`0xF64d6f50f884eFeC402063cEDd648A8E70fb50Df`](https://robinhoodchain.blockscout.com/address/0xF64d6f50f884eFeC402063cEDd648A8E70fb50Df) |
+| Registrar, first release | [`0xD7951a0311807Ebcf5488F2D0c1fbd99A672Ded7`](https://robinhoodchain.blockscout.com/address/0xD7951a0311807Ebcf5488F2D0c1fbd99A672Ded7) |
+| Coordinator, first release | [`0x3c3087da50ba7a61716F97E05796FBfD7690d8eB`](https://robinhoodchain.blockscout.com/address/0x3c3087da50ba7a61716F97E05796FBfD7690d8eB) |
+| Market factory, first release | [`0xbd3AE5229bbB346DDB113930A925bb73A4E2762d`](https://robinhoodchain.blockscout.com/address/0xbd3AE5229bbB346DDB113930A925bb73A4E2762d) |
 
 ### Base, chain 8453
 
@@ -150,9 +156,15 @@ Markets on Arc settle in USDC.
 | Crosscurrent fill factory, token and collection | [`0x34A217F5642e66566ba6e1d89D521044f20c7AC4`](https://explorer.arc.io/address/0x34A217F5642e66566ba6e1d89D521044f20c7AC4) |
 | Crosscurrent agent factory | [`0x23823e042943270fC4EAE30CBeB46EEcbb80767a`](https://explorer.arc.io/address/0x23823e042943270fC4EAE30CBeB46EEcbb80767a) |
 | Holder rewards factory | [`0xe5853090DA48bE24e43CE7cB9A132abd66A854f3`](https://explorer.arc.io/address/0xe5853090DA48bE24e43CE7cB9A132abd66A854f3) |
-| Bridged Crosscurrent registrar | [`0x3dE1A4b2A92A517091064DB1dE74857608aB41D3`](https://explorer.arc.io/address/0x3dE1A4b2A92A517091064DB1dE74857608aB41D3) |
-| Bridged Crosscurrent coordinator | [`0xB0EB026268CCb9082De27c1BD8D55a8aEc2a40c5`](https://explorer.arc.io/address/0xB0EB026268CCb9082De27c1BD8D55a8aEc2a40c5) |
-| Bridged Crosscurrent market factory | [`0x130A35F35924cdB6AF44f6B7f9e0b4734bDDb66A`](https://explorer.arc.io/address/0x130A35F35924cdB6AF44f6B7f9e0b4734bDDb66A) |
+| Bridged Crosscurrent registrar | [`0x2d7CcA83775a6166130C98EBCaFC958CAa72b4eD`](https://explorer.arc.io/address/0x2d7CcA83775a6166130C98EBCaFC958CAa72b4eD) |
+| Bridged Crosscurrent coordinator | [`0xea09a18EEf32C45566b976E562cc598E22a078e2`](https://explorer.arc.io/address/0xea09a18EEf32C45566b976E562cc598E22a078e2) |
+| Bridged Crosscurrent market factory | [`0x009a36f629619096dBF4EF47ec2d9c04e3a7Bd7f`](https://explorer.arc.io/address/0x009a36f629619096dBF4EF47ec2d9c04e3a7Bd7f) |
+| Bridged Crosscurrent registrar, earlier release | [`0x3dE1A4b2A92A517091064DB1dE74857608aB41D3`](https://explorer.arc.io/address/0x3dE1A4b2A92A517091064DB1dE74857608aB41D3) |
+| Bridged Crosscurrent coordinator, earlier release | [`0xB0EB026268CCb9082De27c1BD8D55a8aEc2a40c5`](https://explorer.arc.io/address/0xB0EB026268CCb9082De27c1BD8D55a8aEc2a40c5) |
+| Bridged Crosscurrent market factory, earlier release | [`0x130A35F35924cdB6AF44f6B7f9e0b4734bDDb66A`](https://explorer.arc.io/address/0x130A35F35924cdB6AF44f6B7f9e0b4734bDDb66A) |
+| Bridged Crosscurrent registrar, first release | [`0x64174975C9c2Cb7908D1D6deC958061BCF0282C1`](https://explorer.arc.io/address/0x64174975C9c2Cb7908D1D6deC958061BCF0282C1) |
+| Bridged Crosscurrent coordinator, first release | [`0xe399dd4823Ad9E23d96EB3CC8BDD662932F9D8E1`](https://explorer.arc.io/address/0xe399dd4823Ad9E23d96EB3CC8BDD662932F9D8E1) |
+| Bridged Crosscurrent market factory, first release | [`0x8f953B865a5a604e9A7Dbbea0cD8DA5f5416fd97`](https://explorer.arc.io/address/0x8f953B865a5a604e9A7Dbbea0cD8DA5f5416fd97) |
 
 ## How a launch works
 
