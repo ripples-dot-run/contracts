@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.36;
 
+import {
+    ILaunchPositionManager,
+    ILaunchPositionManagerConfig
+} from "../interfaces/ILaunchPositionManager.sol";
+import { PermanentLiquidity } from "../libraries/PermanentLiquidity.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -55,6 +60,10 @@ contract EtherLocker is IUnlockCallback, IPullEscrow, ReentrancyGuard {
     address public constant BURN_SINK = 0x000000000000000000000000000000000000dEaD;
     IPoolManager public immutable POOL_MANAGER;
     address public immutable HOOK;
+    /// Canonical v4 NFT manager, fixed from the hook at construction; zero on legacy rails.
+    address public immutable POSITION_MANAGER;
+    /// The permanent LP NFT held by BURN_SINK after graduation; zero while on the curve.
+    uint256 public positionTokenId;
     address public immutable FACTORY;
     address public immutable TOKEN;
     /// The asset the launch settles in. `address(0)` is the chain's own coin.
@@ -120,6 +129,12 @@ contract EtherLocker is IUnlockCallback, IPullEscrow, ReentrancyGuard {
         address recipient;
     }
 
+    event PermanentPositionBurned(
+        bytes32 indexed poolId,
+        address indexed positionManager,
+        uint256 indexed tokenId,
+        uint128 liquidity
+    );
     event Seeded(bytes32 indexed poolId, uint128 liquidity, uint256 amount0, uint256 amount1);
     event GraduationSettled(
         bytes32 indexed poolId, uint128 liquidity, uint256 raisedQuote, uint256 burned
@@ -193,6 +208,13 @@ contract EtherLocker is IUnlockCallback, IPullEscrow, ReentrancyGuard {
         if (creatorFeeBps_ > BPS_DENOMINATOR) revert InvalidFeeSplit();
         POOL_MANAGER = poolManager_;
         HOOK = hook_;
+        address positionManager;
+        // Older immutable hooks do not expose NFT custody. New hooks seal this setting before
+        // registering their first pool, so every locker in that generation uses the same rail.
+        try ILaunchPositionManagerConfig(hook_).POSITION_MANAGER() returns (address configured) {
+            positionManager = configured;
+        } catch { }
+        POSITION_MANAGER = positionManager;
         FACTORY = factory_;
         TOKEN = token_;
         QUOTE = quote_;
@@ -427,6 +449,9 @@ contract EtherLocker is IUnlockCallback, IPullEscrow, ReentrancyGuard {
     function collectFees() external nonReentrant returns (uint256 amount0, uint256 amount1) {
         if (!seeded) revert NotSeeded();
         if (liquidity == 0) revert NothingToCollect();
+        // The permanent NFT has no recoverable owner and the pool fee is zero. Creator,
+        // platform and holder fees remain claimable through the hook, independently of it.
+        if (positionTokenId != 0) return (0, 0);
         return _collectFees();
     }
 
@@ -549,6 +574,25 @@ contract EtherLocker is IUnlockCallback, IPullEscrow, ReentrancyGuard {
         private
         returns (uint256 left0, uint256 left1)
     {
+        if (POSITION_MANAGER != address(0)) {
+            (uint256 tokenId, uint256 remaining0, uint256 remaining1) = PermanentLiquidity.mint(
+                PermanentLiquidity.MintParams({
+                    poolManager: POOL_MANAGER,
+                    positionManager: ILaunchPositionManager(POSITION_MANAGER),
+                    key: d.key,
+                    tickLower: d.fullLower,
+                    tickUpper: d.fullUpper,
+                    liquidity: fitted,
+                    available0: avail0,
+                    available1: avail1
+                })
+            );
+            positionTokenId = tokenId;
+            emit PermanentPositionBurned(
+                PoolId.unwrap(d.key.toId()), POSITION_MANAGER, tokenId, fitted
+            );
+            return (remaining0, remaining1);
+        }
         (BalanceDelta added,) = POOL_MANAGER.modifyLiquidity(
             d.key,
             IPoolManager.ModifyLiquidityParams({

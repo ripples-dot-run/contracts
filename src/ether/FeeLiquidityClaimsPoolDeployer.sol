@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.36;
+
+import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import { IPoolManager } from "v4-core/src/interfaces/IPoolManager.sol";
+import { Currency } from "v4-core/src/types/Currency.sol";
+import { PoolId } from "v4-core/src/types/PoolId.sol";
+import { PoolKey } from "v4-core/src/types/PoolKey.sol";
+import { FeeLiquidityClaimsLocker } from "./FeeLiquidityClaimsLocker.sol";
+import { FeeLiquidityClaimsLockerDeployer } from "./FeeLiquidityClaimsLockerDeployer.sol";
+import { IHookPoolManager } from "../libraries/PoolDeployer.sol";
+import { ILaunchHook, RegisterParams, SeedPlan } from "../hook/interfaces/ILaunchHook.sol";
+
+/// @notice Opens a launch on `FeeLiquidityClaimsLocker`: `FeeLiquidityPoolDeployer` with one
+///         field more. A linked launch's minters' slice travels to the locker with the seedable
+///         supply, so the seed parks both as claims in one unlock and the locker never holds
+///         either as a token balance.
+library FeeLiquidityClaimsPoolDeployer {
+    using SafeERC20 for IERC20;
+
+    error SeedSupplyTooThin();
+    error PoolKeyMismatch();
+
+    struct OpenParams {
+        address hook;
+        address token;
+        address quote;
+        address creator;
+        address treasury;
+        uint256 seedable;
+        /// A linked launch's slice for its minters; zero for a token-only launch.
+        uint256 slice;
+        uint256 vQuoteInit;
+        uint256 vTokenInit;
+        uint256 graduationQuote;
+        uint96 tradeFeeBps;
+        uint96 creatorFeeBps;
+        uint96 creatorTaxBps;
+        uint96 snipeMaxBps;
+        uint64 snipeWindow;
+        uint64 unlockAt;
+        bool linked;
+        address[] snipeExempt;
+    }
+
+    struct Opened {
+        address locker;
+        bytes32 poolId;
+        uint128 liquidity;
+        int24 tickLower;
+        int24 tickUpper;
+        uint160 sqrtPriceX96;
+        uint256 tokenSeeded;
+    }
+
+    function open(OpenParams memory o) external returns (Opened memory out) {
+        IPoolManager poolManager = IHookPoolManager(o.hook).POOL_MANAGER();
+        out.locker = FeeLiquidityClaimsLockerDeployer.deployLocker(
+            poolManager,
+            FeeLiquidityClaimsLockerDeployer.LockerParams({
+                hook: o.hook,
+                token: o.token,
+                quote: o.quote,
+                treasury: o.treasury,
+                creator: o.creator,
+                unlockAt: o.unlockAt
+            })
+        );
+
+        (PoolKey memory key, SeedPlan memory plan) =
+            ILaunchHook(o.hook).register(_registerParams(o, out.locker));
+        if (
+            Currency.unwrap(key.currency0) != (o.token < o.quote ? o.token : o.quote)
+                || Currency.unwrap(key.currency1) != (o.token < o.quote ? o.quote : o.token)
+        ) revert PoolKeyMismatch();
+        if (plan.tokenAmount > o.seedable) revert SeedSupplyTooThin();
+
+        uint256 supplied = o.seedable + o.slice;
+        IERC20(o.token).safeTransfer(out.locker, supplied);
+        FeeLiquidityClaimsLocker(payable(out.locker)).seedExact(key, plan, supplied, o.slice);
+
+        out.poolId = PoolId.unwrap(key.toId());
+        out.liquidity = plan.liquidity;
+        out.tickLower = plan.tickLower;
+        out.tickUpper = plan.tickUpper;
+        out.sqrtPriceX96 = plan.sqrtPriceX96;
+        out.tokenSeeded = plan.tokenAmount;
+    }
+
+    /// The launch as the hook records it, exactly as `FeeLiquidityPoolDeployer` registers it.
+    function _registerParams(OpenParams memory o, address locker)
+        private
+        pure
+        returns (RegisterParams memory p)
+    {
+        address[] memory exempt = new address[](o.snipeExempt.length + 1);
+        exempt[0] = locker;
+        for (uint256 i = 0; i < o.snipeExempt.length; i++) {
+            exempt[i + 1] = o.snipeExempt[i];
+        }
+        p = RegisterParams({
+            token: o.token,
+            quote: o.quote,
+            locker: locker,
+            creator: o.creator,
+            contributor: o.linked ? locker : address(0),
+            vQuoteInit: o.vQuoteInit,
+            vTokenInit: o.vTokenInit,
+            graduationQuote: o.graduationQuote,
+            tradeFeeBps: o.tradeFeeBps,
+            creatorFeeBps: o.creatorFeeBps,
+            creatorTaxBps: o.creatorTaxBps,
+            snipeMaxBps: o.snipeMaxBps,
+            snipeWindow: o.snipeWindow,
+            snipeExempt: exempt
+        });
+    }
+}

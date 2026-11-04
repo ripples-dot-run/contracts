@@ -19,6 +19,7 @@ import {
 import { Currency } from "v4-core/src/types/Currency.sol";
 import { PoolId, PoolIdLibrary } from "v4-core/src/types/PoolId.sol";
 import { PoolKey } from "v4-core/src/types/PoolKey.sol";
+import { ILaunchPositionManager } from "../interfaces/ILaunchPositionManager.sol";
 import { ITokenLaunchpad } from "../interfaces/ITokenLaunchpad.sol";
 import { HookFeeMath } from "../libraries/HookFeeMath.sol";
 import { PoolMath } from "../libraries/PoolMath.sol";
@@ -31,11 +32,6 @@ import {
     RegisterParams,
     SeedPlan
 } from "./interfaces/ILaunchHook.sol";
-
-/// The one call the hook makes into a locker, to learn when its principal is allowed to leave.
-interface ILockerUnlockTime {
-    function UNLOCK_AT() external view returns (uint64);
-}
 
 /// @notice The bonding curve as a Uniswap v4 hook, charging its whole fee in the quote asset in
 ///         every swap shape. `LaunchHook` is the currency-of-arrival version this contract
@@ -95,6 +91,29 @@ contract QuoteFeeHook is ILaunchHook, IUnlockCallback, Ownable2Step, ReentrancyG
     uint64 internal constant MAX_SNIPE_WINDOW = 1 days;
 
     IPoolManager public immutable POOL_MANAGER;
+
+    /// Canonical ERC-721 position manager, fixed before the first launch. Zero preserves the
+    /// direct position path on networks without a deployed PositionManager.
+    address public POSITION_MANAGER;
+    bool private _positionManagerSealed;
+    /// The permanent position's NFT id, represented as the salt used by Uniswap v4.
+    mapping(PoolId poolId => bytes32 salt) public permanentPositionSalt;
+
+    error PositionManagerSealed();
+    event PositionManagerConfigured(address indexed positionManager);
+
+    /// @notice Select standard permanent positions once, before registering any launch.
+    function setPositionManager(address positionManager) external onlyOwner {
+        if (_positionManagerSealed) revert PositionManagerSealed();
+        if (positionManager.code.length == 0) revert NotAContract();
+        if (address(ILaunchPositionManager(positionManager).poolManager()) != address(POOL_MANAGER))
+        {
+            revert InvalidConfig();
+        }
+        POSITION_MANAGER = positionManager;
+        _positionManagerSealed = true;
+        emit PositionManagerConfigured(positionManager);
+    }
 
     /// Launchpads permitted to register launches. The hook is mined once and outlives every
     /// factory that uses it, so a factory redeploy is an entry here rather than a new hook.
@@ -191,6 +210,7 @@ contract QuoteFeeHook is ILaunchHook, IUnlockCallback, Ownable2Step, ReentrancyG
         returns (PoolKey memory key, SeedPlan memory plan)
     {
         if (!allowedLaunchpad[msg.sender]) revert NotLaunchpad();
+        _positionManagerSealed = true;
         _validate(params);
 
         key = poolKeyFor(params.token, params.quote);
@@ -349,9 +369,8 @@ contract QuoteFeeHook is ILaunchHook, IUnlockCallback, Ownable2Step, ReentrancyG
         if (msg.sender != address(POOL_MANAGER)) revert NotPoolManager();
         PoolId poolId = key.toId();
         LaunchConfig storage config = _config(poolId);
-        if (sender != config.locker) revert NotLocker();
-
         LaunchState storage state = _states[poolId];
+        _checkLiquidityCaller(sender, config.locker, state.phase == Phase.Graduated);
         if (state.phase == Phase.Registered) {
             SeedPlan storage plan = _plans[poolId];
             if (
@@ -370,9 +389,12 @@ contract QuoteFeeHook is ILaunchHook, IUnlockCallback, Ownable2Step, ReentrancyG
             (int24 fullLower, int24 fullUpper) = PoolMath.fullRangeTicks(TICK_SPACING);
             if (
                 state.liquidity != 0 || params.tickLower != fullLower
-                    || params.tickUpper != fullUpper || params.salt != bytes32(0)
-                    || params.liquidityDelta <= 0
+                    || params.tickUpper != fullUpper
+                    || (POSITION_MANAGER == address(0)
+                            ? params.salt != bytes32(0)
+                            : params.salt == bytes32(0)) || params.liquidityDelta <= 0
             ) revert WrongSeedPosition();
+            permanentPositionSalt[poolId] = params.salt;
             uint128 liquidity = uint256(params.liquidityDelta).toUint128();
             state.phase = Phase.Locked;
             state.liquidity = liquidity;
@@ -383,9 +405,9 @@ contract QuoteFeeHook is ILaunchHook, IUnlockCallback, Ownable2Step, ReentrancyG
         return IHooks.beforeAddLiquidity.selector;
     }
 
-    /// @dev Nobody removes liquidity from a Ripples pool while it is a curve. The locker retires
-    ///      the curve position in the graduation settlement, and after that the only exit is the
-    ///      locker's own unlock time, which a permanent lock never reaches.
+    /// @dev Principal can leave only when the entire curve position retires at graduation.
+    ///      Once locked, both direct and standard NFT positions are permanent. Zero-delta fee
+    ///      collection remains available to the authenticated position owner.
     function beforeRemoveLiquidity(
         address sender,
         PoolKey calldata key,
@@ -395,10 +417,26 @@ contract QuoteFeeHook is ILaunchHook, IUnlockCallback, Ownable2Step, ReentrancyG
         if (msg.sender != address(POOL_MANAGER)) revert NotPoolManager();
         PoolId poolId = key.toId();
         LaunchConfig storage config = _config(poolId);
-        if (sender != config.locker) revert NotLocker();
-
         LaunchState storage state = _states[poolId];
+        _checkLiquidityCaller(sender, config.locker, state.phase == Phase.Locked);
         if (params.liquidityDelta > 0) revert WrongSeedPosition();
+        if (params.liquidityDelta == 0) {
+            int24 lower;
+            int24 upper;
+            if (state.phase == Phase.Trading) {
+                lower = _plans[poolId].tickLower;
+                upper = _plans[poolId].tickUpper;
+            } else if (state.phase == Phase.Locked) {
+                (lower, upper) = PoolMath.fullRangeTicks(TICK_SPACING);
+            } else {
+                revert StillLocked();
+            }
+            if (
+                state.liquidity == 0 || params.tickLower != lower || params.tickUpper != upper
+                    || params.salt != permanentPositionSalt[poolId]
+            ) revert WrongSeedPosition();
+            return IHooks.beforeRemoveLiquidity.selector;
+        }
         if (state.phase == Phase.Graduated) {
             // The curve position comes out whole or not at all. A partial retirement would leave
             // the market trading a curve nobody registered, which is the one thing every guard
@@ -415,10 +453,8 @@ contract QuoteFeeHook is ILaunchHook, IUnlockCallback, Ownable2Step, ReentrancyG
             // it raised and what the locker has in hand are the same number.
             state.raisedQuote = realQuote(poolId);
             emit GraduationRaiseSettled(poolId, state.raisedQuote);
-        } else if (state.phase == Phase.Locked) {
-            uint64 unlockAt = _lockerUnlockAt(config.locker);
-            if (unlockAt == type(uint64).max || block.timestamp < unlockAt) revert StillLocked();
         } else {
+            // A locked position has no principal exit, regardless of custody or elapsed time.
             revert StillLocked();
         }
 
@@ -427,6 +463,21 @@ contract QuoteFeeHook is ILaunchHook, IUnlockCallback, Ownable2Step, ReentrancyG
         // forge-lint: disable-next-line(unsafe-typecast)
         state.liquidity = removed >= state.liquidity ? 0 : state.liquidity - uint128(removed);
         return IHooks.beforeRemoveLiquidity.selector;
+    }
+
+    /// Only the registered locker can seed or retire the curve. At settlement and after it,
+    /// the configured manager must also report that same locker as its original caller. Merely
+    /// admitting the manager address would let every user create positions in this pool.
+    function _checkLiquidityCaller(address sender, address locker, bool permanent) private view {
+        address positionManager = POSITION_MANAGER;
+        if (permanent && positionManager != address(0)) {
+            if (
+                sender != positionManager
+                    || ILaunchPositionManager(positionManager).msgSender() != locker
+            ) revert NotLocker();
+        } else if (sender != locker) {
+            revert NotLocker();
+        }
     }
 
     /// @dev A launch trades from the block its liquidity lands in until the raise closes, and
@@ -456,10 +507,8 @@ contract QuoteFeeHook is ILaunchHook, IUnlockCallback, Ownable2Step, ReentrancyG
         PoolId poolId = key.toId();
         LaunchState storage state = _states[poolId];
         Phase phase = state.phase;
-        // An empty pool is not a market in either phase. On the curve that is the state before
-        // the launch is seeded; under a permanent position it is what a timed lock looks like
-        // after its owner has withdrawn the whole thing. Letting a swap through then would move
-        // a price with nothing funding it, and every terminal reads that price as a trade.
+        // Only a funded curve or permanent position can trade. An empty pool must never move
+        // a price that terminals could report as a funded trade.
         if (phase == Phase.Trading || phase == Phase.Locked) {
             if (state.liquidity == 0) revert NotTrading();
         } else {
@@ -878,14 +927,6 @@ contract QuoteFeeHook is ILaunchHook, IUnlockCallback, Ownable2Step, ReentrancyG
     function _config(PoolId poolId) private view returns (LaunchConfig storage config) {
         config = _configs[poolId];
         if (config.token == address(0)) revert UnknownPool();
-    }
-
-    function _lockerUnlockAt(address locker) private view returns (uint64) {
-        try ILockerUnlockTime(locker).UNLOCK_AT() returns (uint64 unlockAt) {
-            return unlockAt;
-        } catch {
-            return type(uint64).max;
-        }
     }
 
     /// No other hook callback is enabled by this contract's address, so none is ever invoked.

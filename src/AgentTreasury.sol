@@ -8,6 +8,7 @@ import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.s
 import { PoolKey } from "v4-core/src/types/PoolKey.sol";
 import { Currency } from "v4-core/src/types/Currency.sol";
 import { AllocationVesting } from "./AllocationVesting.sol";
+import { ObjectVesting } from "./ObjectVesting.sol";
 import { Collection721, CollectionParams } from "./Collection721.sol";
 import { LPLocker } from "./LPLocker.sol";
 import {
@@ -169,6 +170,13 @@ contract AgentTreasury is ReentrancyGuard, IERC721Receiver {
     /// arrived short. Every metered call measures its own balances rather than trusting a
     /// return value, so an asset that reports a move it did not make cannot fill the meter.
     error UnexpectedBalance();
+    error WavesUnsupported();
+    error RoyaltiesUnsupported();
+    error WrongVestingMode();
+
+    function supportsObjectVesting() external pure returns (bool) {
+        return true;
+    }
 
     constructor(
         address creator,
@@ -227,6 +235,8 @@ contract AgentTreasury is ReentrancyGuard, IERC721Receiver {
         // `AGENT_FACTORY`.
         if (msg.sender != CREATOR && msg.sender != AGENT_FACTORY) revert NotCreator();
         if (token != address(0)) revert AlreadyLaunched();
+        if (lp.wavesOpen) revert WavesUnsupported();
+        if (np.royaltyBps != 0) revert RoyaltiesUnsupported();
 
         // The fee and the opening buy are both pulled by the factory inside this call. The
         // approval is set to exactly what the two of them can take and cleared straight after,
@@ -374,8 +384,23 @@ contract AgentTreasury is ReentrancyGuard, IERC721Receiver {
     ///      `claimFees`, because it has one destination and this call cannot choose it.
     function claimVested() external nonReentrant returns (uint256 amount) {
         if (vesting == address(0)) revert NotLaunched();
+        if (Collection721(collection).objectClaim()) revert WrongVestingMode();
         uint256 before = IERC20(token).balanceOf(address(this));
         amount = AllocationVesting(vesting).claim();
+        if (IERC20(token).balanceOf(address(this)) - before != amount) revert UnexpectedBalance();
+        emit VestedClaimed(amount);
+    }
+
+    /// Claims only this treasury's own pieces; the vesting contract pays their owner here.
+    function claimVestedObjects(uint256[] calldata tokenIds)
+        external
+        nonReentrant
+        returns (uint256 amount)
+    {
+        if (vesting == address(0)) revert NotLaunched();
+        if (!Collection721(collection).objectClaim()) revert WrongVestingMode();
+        uint256 before = IERC20(token).balanceOf(address(this));
+        amount = ObjectVesting(vesting).claimMany(collection, tokenIds);
         if (IERC20(token).balanceOf(address(this)) - before != amount) revert UnexpectedBalance();
         emit VestedClaimed(amount);
     }

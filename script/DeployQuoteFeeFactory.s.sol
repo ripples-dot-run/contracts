@@ -2,6 +2,7 @@
 pragma solidity 0.8.36;
 
 import { Script, console2 } from "forge-std/Script.sol";
+import { PositionManagerWiring } from "./PositionManagerWiring.sol";
 import { VmSafe } from "forge-std/Vm.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { IERC20Metadata } from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
@@ -169,6 +170,7 @@ contract DeployQuoteFeeFactory is Script {
         _describe(r);
 
         vm.startBroadcast();
+        PositionManagerWiring.configure(r.hook, r.poolManager, r.broadcaster);
 
         router = r.existingRouter != address(0)
             ? QuoteFeeRouter(payable(r.existingRouter))

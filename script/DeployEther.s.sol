@@ -2,6 +2,7 @@
 pragma solidity 0.8.36;
 
 import { Script, console2 } from "forge-std/Script.sol";
+import { PositionManagerWiring } from "./PositionManagerWiring.sol";
 import { VmSafe } from "forge-std/Vm.sol";
 import { EtherFeeRouter } from "../src/ether/EtherFeeRouter.sol";
 import { EtherLaunchFactory } from "../src/ether/EtherLaunchFactory.sol";
@@ -105,6 +106,7 @@ contract DeployEther is Script {
         _describe(r);
 
         vm.startBroadcast();
+        PositionManagerWiring.configure(r.hook, r.poolManager, r.broadcaster);
 
         d.feeRouter = r.existingFeeRouter != address(0)
             ? EtherFeeRouter(payable(r.existingFeeRouter))

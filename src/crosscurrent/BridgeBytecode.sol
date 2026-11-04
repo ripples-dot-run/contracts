@@ -3,7 +3,7 @@ pragma solidity 0.8.36;
 
 // Exact v4 release creation code, built under `[profile.bridge]` (no metadata trailer), so the same
 // bytes come out of any checkout: `FOUNDRY_PROFILE=bridge forge build`. The v3 release's pins were
-// path-dependent (built from /private/tmp/ripples-release-build/contracts); the live v3 registrars
+// path-dependent, tied to the checkout they were built in; the live v3 registrars
 // keep accepting those bytes, this file describes the next registrars. CrosscurrentRegistrar tests
 // reject stale pins.
 library BridgeBytecode {

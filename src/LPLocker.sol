@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.36;
 
+import {
+    ILaunchPositionManager,
+    ILaunchPositionManagerConfig
+} from "./interfaces/ILaunchPositionManager.sol";
+import { PermanentLiquidity } from "./libraries/PermanentLiquidity.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -27,16 +32,16 @@ interface IAllocationVesting {
 
 /// @notice A launch's liquidity, from its first block to its last.
 ///
-/// In Uniswap V4 a position belongs to whichever address opened it, so this contract *is* the
-/// position. It opens the launch's curve position inside the launch transaction, holds the
-/// supply that has not been sold, and at graduation retires the curve position and opens the
-/// permanent full-range one in a single call. Principal cannot leave before `UNLOCK_AT` (a
-/// permanent lock by default); trading fees can be swept while it stays, split between the
-/// launch's creator and the treasury at the share fixed here when the launch was created.
+/// This contract opens and owns the curve position inside the launch transaction and holds
+/// the unsold supply. Graduation atomically retires the curve and opens a permanent full-range
+/// position. When the hook has a configured PositionManager, the permanent position belongs to
+/// a canonical v4 NFT minted directly to BURN_SINK. Otherwise this contract retains the direct
+/// position used by legacy rails. Neither route exposes a principal withdrawal. Platform,
+/// creator and holder trade fees accrue separately in the hook's escrow.
 ///
 /// **What changed when the curve became a pool.** There is no longer a separate contract holding
 /// the launch's reserves: the reserves are the position, and this contract holds it from block
-/// one rather than from graduation. So this contract also inherited the three jobs the curve rail
+/// one until graduation. So this contract also inherited the three jobs the curve rail
 /// did outside the pool: custody the supply the position has not taken, custody a linked
 /// collection's routed quote, and hand the reserved slice to the vesting contract at graduation.
 /// `LaunchHook` owns everything that touches a price.
@@ -57,9 +62,13 @@ contract LPLocker is IUnlockCallback, IPullEscrow, ReentrancyGuard {
     address public constant BURN_SINK = 0x000000000000000000000000000000000000dEaD;
     IPoolManager public immutable POOL_MANAGER;
     /// The singleton hook that is this launch's bonding curve. It fixes the pool's opening
-    /// price, its one admissible position and its fee schedule, and this contract is the only
-    /// address it will accept liquidity from.
+    /// price, its one admissible position and its fee schedule. Only this locker may open a
+    /// position, directly on the curve or as the canonical PositionManager's original caller.
     address public immutable HOOK;
+    /// Canonical v4 NFT manager, fixed from the hook at construction; zero on legacy rails.
+    address public immutable POSITION_MANAGER;
+    /// The permanent LP NFT held by BURN_SINK after graduation; zero while on the curve.
+    uint256 public positionTokenId;
     address public immutable FACTORY;
     /// The launch's own ERC-20. Held here in two parts: the supply the curve position has not
     /// taken, and the slice a linked launch reserved for its minters.
@@ -162,6 +171,12 @@ contract LPLocker is IUnlockCallback, IPullEscrow, ReentrancyGuard {
         address recipient;
     }
 
+    event PermanentPositionBurned(
+        bytes32 indexed poolId,
+        address indexed positionManager,
+        uint256 indexed tokenId,
+        uint128 liquidity
+    );
     event Seeded(bytes32 indexed poolId, uint128 liquidity, uint256 amount0, uint256 amount1);
     /// The permanent position is open and the launch's liquidity is closed for good. `burned` is
     /// the supply that was never sold and never needed to pair the raise, which is the figure the
@@ -234,6 +249,13 @@ contract LPLocker is IUnlockCallback, IPullEscrow, ReentrancyGuard {
         if (creatorFeeBps_ > BPS_DENOMINATOR) revert InvalidFeeSplit();
         POOL_MANAGER = poolManager_;
         HOOK = hook_;
+        address positionManager;
+        // Older immutable hooks do not expose NFT custody. New hooks seal this setting before
+        // registering their first pool, so every locker in that generation uses the same rail.
+        try ILaunchPositionManagerConfig(hook_).POSITION_MANAGER() returns (address configured) {
+            positionManager = configured;
+        } catch { }
+        POSITION_MANAGER = positionManager;
         FACTORY = factory_;
         TOKEN = token_;
         QUOTE = quote_;
@@ -528,6 +550,9 @@ contract LPLocker is IUnlockCallback, IPullEscrow, ReentrancyGuard {
     function collectFees() external nonReentrant returns (uint256 amount0, uint256 amount1) {
         if (!seeded) revert NotSeeded();
         if (liquidity == 0) revert NothingToCollect();
+        // The permanent NFT has no recoverable owner and the pool fee is zero. Creator,
+        // platform and holder fees remain claimable through the hook, independently of it.
+        if (positionTokenId != 0) return (0, 0);
         return _collectFees();
     }
 
@@ -666,6 +691,25 @@ contract LPLocker is IUnlockCallback, IPullEscrow, ReentrancyGuard {
         private
         returns (uint256 left0, uint256 left1)
     {
+        if (POSITION_MANAGER != address(0)) {
+            (uint256 tokenId, uint256 remaining0, uint256 remaining1) = PermanentLiquidity.mint(
+                PermanentLiquidity.MintParams({
+                    poolManager: POOL_MANAGER,
+                    positionManager: ILaunchPositionManager(POSITION_MANAGER),
+                    key: d.key,
+                    tickLower: d.fullLower,
+                    tickUpper: d.fullUpper,
+                    liquidity: fitted,
+                    available0: avail0,
+                    available1: avail1
+                })
+            );
+            positionTokenId = tokenId;
+            emit PermanentPositionBurned(
+                PoolId.unwrap(d.key.toId()), POSITION_MANAGER, tokenId, fitted
+            );
+            return (remaining0, remaining1);
+        }
         (BalanceDelta added,) = POOL_MANAGER.modifyLiquidity(
             d.key,
             IPoolManager.ModifyLiquidityParams({

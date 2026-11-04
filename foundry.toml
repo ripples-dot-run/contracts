@@ -99,7 +99,12 @@ tab_width = 4
 bracket_spacing = true
 # Deployed sources stay byte-for-byte as they were built: a reformat changes their metadata
 # hash and the tree stops reproducing the bytes on chain.
-ignore = ["src/BurnRouter.sol", "src/crosscurrent/CrosscurrentRegistrar.sol"]
+ignore = [
+    "src/BurnRouter.sol",
+    "src/crosscurrent/CrosscurrentRegistrar.sol",
+    # Copied byte for byte from its ERC repository, so a diff against upstream stays empty.
+    "src/standards/interfaces/ILiquidityLocks.sol",
+]
 
 [fuzz]
 runs = 10_000
@@ -155,3 +160,13 @@ bytecode_hash = "none"
 auto_detect_remappings = false
 out = "out-base"
 cache_path = "cache-base"
+
+# The standard-position generation must be mined, deployed and verified with this profile.
+# Its expanded creator-tax hook exceeds EIP-170 at the historical 1,500 optimizer runs. At 100,
+# every hook fits while the unchanged default profile can still reproduce historical builds.
+# Keep metadata for source verification and isolate all new-generation artifacts.
+[profile.standard_lp]
+optimizer_runs = 100
+auto_detect_remappings = false
+out = "out-standard-lp"
+cache_path = "cache-standard-lp"

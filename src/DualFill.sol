@@ -82,6 +82,7 @@ contract DualFill is IDualFill, ReentrancyGuard {
     address public token;
     bool public feesHandedOver;
     bool public feeBudgetSettled;
+    uint256 public feeBudgetRefund;
     address public locker;
     bytes32 public poolId;
     address private _hook;
@@ -227,13 +228,19 @@ contract DualFill is IDualFill, ReentrancyGuard {
         IERC20(QUOTE).safeTransfer(account, amount);
     }
 
-    /// The bond comes back the moment the side is refundable, not after the last contributor has
-    /// taken theirs: it was only ever there to pay a launch that is no longer going to happen.
+    /// Returns the unused bond after opening, or the full bond once the side is refundable.
+    /// A blocked creator cannot prevent opening or another contributor's refund.
     function returnFeeBudget() external nonReentrant returns (uint256 amount) {
-        if (!refundable()) revert NotRefundable();
-        if (feeBudgetSettled) revert AlreadySettled();
-        feeBudgetSettled = true;
-        amount = FEE_BUDGET;
+        if (_stored == Status.Opened) {
+            amount = feeBudgetRefund;
+            if (amount == 0) revert AlreadySettled();
+            feeBudgetRefund = 0;
+        } else {
+            if (!refundable()) revert NotRefundable();
+            if (feeBudgetSettled) revert AlreadySettled();
+            feeBudgetSettled = true;
+            amount = FEE_BUDGET;
+        }
         emit FeeBudgetReturned(amount);
         IERC20(FEE_TOKEN).safeTransfer(CREATOR, amount);
     }
@@ -251,7 +258,9 @@ contract DualFill is IDualFill, ReentrancyGuard {
         _claimOwed(lpLocker, QUOTE);
         _claimOwed(lpLocker, launched);
 
-        quote = _surplus(QUOTE, quoteBack - claimedQuote);
+        uint256 reservedQuote = quoteBack - claimedQuote;
+        if (FEE_TOKEN == QUOTE) reservedQuote += feeBudgetRefund;
+        quote = _surplus(QUOTE, reservedQuote);
         tokenAmount = _surplus(launched, tokensForFill - claimedTokens);
         if (quote != 0) IERC20(QUOTE).safeTransfer(CREATOR, quote);
         if (tokenAmount != 0) IERC20(launched).safeTransfer(CREATOR, tokenAmount);
@@ -442,8 +451,8 @@ contract DualFill is IDualFill, ReentrancyGuard {
         feeBudgetSettled = true;
 
         uint256 unspent = FEE_BUDGET - fee;
-        if (unspent != 0) IERC20(FEE_TOKEN).safeTransfer(CREATOR, unspent);
-        emit FeeBudgetReturned(unspent);
+        feeBudgetRefund = unspent;
+        emit FeeBudgetRefundAccrued(unspent);
         emit Opened(token_, locker_, id, msg.sender, fee, tokens, back);
     }
 

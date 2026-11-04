@@ -2,6 +2,7 @@
 pragma solidity 0.8.36;
 
 import { Script, console2 } from "forge-std/Script.sol";
+import { PositionManagerWiring } from "./PositionManagerWiring.sol";
 import { VmSafe } from "forge-std/Vm.sol";
 import { LaunchpadFactory } from "../src/LaunchpadFactory.sol";
 import { TokenLaunchFactory } from "../src/TokenLaunchFactory.sol";
@@ -382,6 +383,7 @@ contract Deploy is Script {
         }
 
         hook = _resolveHook(c);
+        PositionManagerWiring.configure(address(hook), c.poolManager, c.broadcaster);
         tokenFactory.setLaunchHook(address(hook));
         // The hook is a singleton with its own owner: it outlives every factory that uses it, so
         // admitting a factory is an entry in its mapping rather than a new hook and a new

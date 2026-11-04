@@ -582,7 +582,7 @@ contract EtherLaunchFactory is Ownable2Step, ReentrancyGuard {
         LinkedParams calldata lp,
         DevBuyParams memory d,
         bytes32 salt
-    ) private returns (address token, address locker, address collection, address vesting) {
+    ) internal returns (address token, address locker, address collection, address vesting) {
         _admitLinkedQuote(tp, np, lp);
         _validate(tp, tp.quote);
         _validateLinked(lp);
@@ -634,19 +634,24 @@ contract EtherLaunchFactory is Ownable2Step, ReentrancyGuard {
             ? ObjectVestingDeployer.deploy(token, locker, lp.vestDuration, lp.vestCliff)
             : VestingDeployer.deploy(token, locker, lp.vestDuration, lp.vestCliff);
         objectClaimLaunch[locker] = lp.objectClaim;
-        collection = EtherCollectionDeployer.deploy(
-            np,
-            creator,
-            nftProtocolFeeBps,
-            EtherLocker(payable(locker)).QUOTE(),
-            treasury,
-            platformSigner
-        );
+        collection = _deployCollection(np, creator, EtherLocker(payable(locker)).QUOTE());
         EtherCollection(payable(collection))
             .linkToCurve(locker, vesting, lp.mintToCurveBps, lp.objectClaim);
         IVestingBinder(vesting).setCollection(collection);
         EtherLocker(payable(locker)).setAllocation(vesting, collection, slice, lp.wavesOpen);
         _transferExact(IERC20(token), locker, slice);
+    }
+
+    /// Derived factory generations may deploy a collection with additional immutable terms.
+    /// Binding to the locker and vesting remains atomic in the shared linked-launch path.
+    function _deployCollection(CollectionParams calldata np, address creator, address quote)
+        internal
+        virtual
+        returns (address)
+    {
+        return EtherCollectionDeployer.deploy(
+            np, creator, nftProtocolFeeBps, quote, treasury, platformSigner
+        );
     }
 
     /// A linked launch's quote: admitted and its reserves held to the row, and the collection

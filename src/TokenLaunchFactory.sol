@@ -235,7 +235,7 @@ contract TokenLaunchFactory is Ownable2Step, ReentrancyGuard {
     /// trailing slash. A collection reads it once at creation and keeps what it was born with,
     /// so changing it moves later launches only.
     string public assetOrigin;
-    uint256 public launchFee = 5e14; // 0.0005 WETH
+    uint256 public launchFee;
     /// Protocol fee bps stamped on a linked launch's collection, mirroring the NFT factory's
     /// default. Standalone token launches never deploy a collection and are unaffected.
     uint96 public nftProtocolFeeBps = 250;
@@ -374,6 +374,8 @@ contract TokenLaunchFactory is Ownable2Step, ReentrancyGuard {
         ) revert ZeroAddress();
         if (feeToken_.code.length == 0 || poolManager.code.length == 0) revert NotAContract();
         MAX_LAUNCH_FEE = _feeCeiling(feeToken_);
+        // 0.0005 whole fee tokens, rounded down for low-decimal assets.
+        launchFee = MAX_LAUNCH_FEE / 200;
         FEE_TOKEN = IERC20(feeToken_);
         POOL_MANAGER = IPoolManager(poolManager);
         treasury = treasury_;

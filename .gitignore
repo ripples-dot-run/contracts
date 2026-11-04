@@ -5,3 +5,7 @@ broadcast/
 deployments/arc-pool-manager-tx
 out-base/
 cache-base/
+
+# Standard-position release profile and isolated verification builds.
+out-standard-lp*/
+cache-standard-lp*/

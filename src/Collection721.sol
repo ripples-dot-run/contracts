@@ -11,6 +11,8 @@ import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.s
 import { IPullEscrow } from "./interfaces/IPullEscrow.sol";
 import { Strings } from "@openzeppelin/contracts/utils/Strings.sol";
 import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
+import { ERC721WalletPass } from "./pass/ERC721WalletPass.sol";
+import { IERC721WalletPassIssuer } from "./pass/IERC721WalletPassIssuer.sol";
 
 /// PREGEN drops ship a finished `baseURI`; LIVE drops mint against a placeholder and
 /// are revealed one token at a time as generation completes.
@@ -42,11 +44,15 @@ struct CollectionParams {
 }
 
 /// The deploying factory, read at withdrawal and rotation time so admin changes there
-/// reach drops that are already live, and once at creation for the collection-document origin.
+/// reach drops that are already live, once at creation for the collection-document and pass
+/// origins, and on every `passIssuer` read so one factory call restates the issuer identity for
+/// every collection of the generation.
 interface ILaunchpad {
     function owner() external view returns (address);
     function treasury() external view returns (address);
     function assetOrigin() external view returns (string memory);
+    function passOrigin() external view returns (string memory);
+    function passIssuer() external view returns (string memory);
 }
 
 /// The bonding curve a linked collection funds. `contribute` pulls the routed quote under the
@@ -76,7 +82,18 @@ interface IObjectRecorder {
 
 /// @notice A single drop. Collectors approve the quote token and mint directly. Revenue is
 ///         split creator/protocol on withdrawal, and only quote pulled by a mint is splittable.
-contract Collection721 is ERC721, ERC2981, Ownable2Step, ReentrancyGuard, IPullEscrow {
+///
+///         Every piece is also an ERC-8426 wallet pass: `passURI(id)` points at the pass manifest
+///         the deploying factory's `passOrigin()` serves, `PassUpdate` fires on mint, transfer
+///         and reveal, and `passIssuer()` is the identity the factory publishes.
+contract Collection721 is
+    ERC721WalletPass,
+    ERC2981,
+    Ownable2Step,
+    ReentrancyGuard,
+    IPullEscrow,
+    IERC721WalletPassIssuer
+{
     using SafeERC20 for IERC20;
     using Strings for uint256;
 
@@ -184,7 +201,7 @@ contract Collection721 is ERC721, ERC2981, Ownable2Step, ReentrancyGuard, IPullE
         address quote,
         address treasury_,
         address platformSigner_
-    ) ERC721(p.name, p.symbol) Ownable(creator) {
+    ) ERC721(p.name, p.symbol) ERC721WalletPass(_initialPassBaseURI()) Ownable(creator) {
         if (creator == address(0) || quote == address(0) || treasury_ == address(0)) {
             revert ZeroAddress();
         }
@@ -350,7 +367,7 @@ contract Collection721 is ERC721, ERC2981, Ownable2Step, ReentrancyGuard, IPullE
     /// Quote still held plus mint revenue already paid out. Recovered unmatched transfers are
     /// intentionally excluded so they cannot be swept twice into attributed revenue.
     function receiptsSettled() public view returns (uint256) {
-        return QUOTE.balanceOf(address(this)) + creatorWithdrawn + protocolWithdrawn;
+        return _quoteBalance(address(this)) + creatorWithdrawn + protocolWithdrawn;
     }
 
     /// The splittable part of that: quote a mint has claimed. A settlement that arrives
@@ -364,7 +381,7 @@ contract Collection721 is ERC721, ERC2981, Ownable2Step, ReentrancyGuard, IPullE
     /// Quote sent directly to this contract without a mint. It is never treated as revenue.
     function unattributedBalance() public view returns (uint256) {
         uint256 unmatched = receiptsSettled() - lifetimeReceipts();
-        uint256 balance = QUOTE.balanceOf(address(this));
+        uint256 balance = _quoteBalance(address(this));
         return unmatched < balance ? unmatched : balance;
     }
 
@@ -401,6 +418,8 @@ contract Collection721 is ERC721, ERC2981, Ownable2Step, ReentrancyGuard, IPullE
         if (bytes(_tokenURIs[tokenId]).length != 0) revert AlreadyRevealed();
         _tokenURIs[tokenId] = uri;
         emit Revealed(tokenId, uri);
+        // The pass shows the artwork, so a reveal is a pass that went stale.
+        _passUpdate(tokenId);
     }
 
     /// @notice Point a PREGEN drop at its metadata once the set is generated and uploaded.
@@ -410,6 +429,17 @@ contract Collection721 is ERC721, ERC2981, Ownable2Step, ReentrancyGuard, IPullE
         if (bytes(uri).length == 0) revert EmptyURI();
         baseURI = uri;
         emit BaseURISet(uri);
+        // Ids run from 1 to `totalSupply` (`_issue`), so that is the range of passes that moved.
+        if (totalSupply != 0) _batchPassUpdate(1, totalSupply);
+    }
+
+    /// @notice Repoint where this collection's passes resolve (ERC-8426). The factory points it
+    ///         at the pass endpoint it publishes at creation; the owner can move it, including
+    ///         once the artwork is frozen, for the reason `setContractURI` stays movable: it is
+    ///         the endpoint that serves the pass, not the artwork the pass shows.
+    function setPassBaseURI(string calldata uri) external onlyOwner {
+        if (bytes(uri).length == 0) revert EmptyURI();
+        _setPassBaseURI(uri);
     }
 
     /// @notice Repoint the collection-level document (ERC-7572). The factory points it at the
@@ -486,13 +516,27 @@ contract Collection721 is ERC721, ERC2981, Ownable2Step, ReentrancyGuard, IPullE
         return bytes(uri).length == 0 ? placeholderURI : uri;
     }
 
+    /// @notice The issuer identity for this collection's passes (ERC-8426 issuer extension):
+    ///         the JSON object the deploying factory publishes, so one factory call restates it
+    ///         for every collection of the generation. `{}` when the factory publishes none or
+    ///         the drop was deployed from an account with no code.
+    function passIssuer() external view returns (string memory) {
+        if (FACTORY.code.length != 0) {
+            try ILaunchpad(FACTORY).passIssuer() returns (string memory issuer) {
+                if (bytes(issuer).length != 0) return issuer;
+            } catch { }
+        }
+        return "{}";
+    }
+
     function supportsInterface(bytes4 interfaceId)
         public
         view
-        override(ERC721, ERC2981)
+        override(ERC721WalletPass, ERC2981)
         returns (bool)
     {
-        return super.supportsInterface(interfaceId);
+        return interfaceId == type(IERC721WalletPassIssuer).interfaceId
+            || super.supportsInterface(interfaceId);
     }
 
     /// The deploying factory publishes the origin its collection documents are served from, so a
@@ -509,6 +553,28 @@ contract Collection721 is ERC721, ERC2981, Ownable2Step, ReentrancyGuard, IPullE
                 Strings.toHexString(address(this)),
                 "/contract.json?chainId=",
                 Strings.toString(block.chainid)
+            );
+        } catch {
+            return "";
+        }
+    }
+
+    /// The pass counterpart of `_initialContractURI`: the deploying factory publishes the origin
+    /// its pass manifests are served from, and the drop is born resolving every pass under it,
+    /// `<origin>/pass/eip155/<chainId>/<collection>/<id>`. A factory that publishes none, and a
+    /// drop deployed straight from an EOA, leave the base empty, so `passURI` reverts rather than
+    /// point at nothing.
+    function _initialPassBaseURI() private view returns (string memory) {
+        if (msg.sender.code.length == 0) return "";
+        try ILaunchpad(msg.sender).passOrigin() returns (string memory origin) {
+            if (bytes(origin).length == 0) return "";
+            return string.concat(
+                origin,
+                "/pass/eip155/",
+                Strings.toString(block.chainid),
+                "/",
+                Strings.toHexString(address(this)),
+                "/"
             );
         } catch {
             return "";
@@ -542,12 +608,12 @@ contract Collection721 is ERC721, ERC2981, Ownable2Step, ReentrancyGuard, IPullE
             attributedReceipts += due;
             return 0;
         }
-        uint256 before = QUOTE.balanceOf(address(this));
+        uint256 before = _quoteBalance(address(this));
         if (before < routed) revert WrongPayment();
         QUOTE.forceApprove(sink, routed);
         ICurveSink(sink).contribute(routed);
         QUOTE.forceApprove(sink, 0);
-        if (QUOTE.balanceOf(address(this)) != before - routed) revert WrongPayment();
+        if (_quoteBalance(address(this)) != before - routed) revert WrongPayment();
         // The ids this mint is about to issue start one past the supply, and `_issue` is the
         // only thing that moves it, so the range is settled here and minted a line later.
         if (objectClaim) {
@@ -559,11 +625,11 @@ contract Collection721 is ERC721, ERC2981, Ownable2Step, ReentrancyGuard, IPullE
     }
 
     function _pullExact(address from, uint256 amount) private {
-        uint256 fromBefore = QUOTE.balanceOf(from);
-        uint256 balanceBefore = QUOTE.balanceOf(address(this));
+        uint256 fromBefore = _quoteBalance(from);
+        uint256 balanceBefore = _quoteBalance(address(this));
         QUOTE.safeTransferFrom(from, address(this), amount);
-        uint256 fromAfter = QUOTE.balanceOf(from);
-        uint256 balanceAfter = QUOTE.balanceOf(address(this));
+        uint256 fromAfter = _quoteBalance(from);
+        uint256 balanceAfter = _quoteBalance(address(this));
         if (
             fromAfter > fromBefore || fromBefore - fromAfter != amount
                 || balanceAfter < balanceBefore || balanceAfter - balanceBefore != amount
@@ -571,11 +637,11 @@ contract Collection721 is ERC721, ERC2981, Ownable2Step, ReentrancyGuard, IPullE
     }
 
     function _transferExact(address to, uint256 amount) private {
-        uint256 balanceBefore = QUOTE.balanceOf(address(this));
-        uint256 toBefore = QUOTE.balanceOf(to);
+        uint256 balanceBefore = _quoteBalance(address(this));
+        uint256 toBefore = _quoteBalance(to);
         QUOTE.safeTransfer(to, amount);
-        uint256 balanceAfter = QUOTE.balanceOf(address(this));
-        uint256 toAfter = QUOTE.balanceOf(to);
+        uint256 balanceAfter = _quoteBalance(address(this));
+        uint256 toAfter = _quoteBalance(to);
         if (
             balanceAfter > balanceBefore || balanceBefore - balanceAfter != amount
                 || toAfter < toBefore || toAfter - toBefore != amount
@@ -625,10 +691,17 @@ contract Collection721 is ERC721, ERC2981, Ownable2Step, ReentrancyGuard, IPullE
         }
     }
 
+    /// Every balance read of the quote goes through here. One external call site instead of
+    /// thirteen inline ones is worth about a kilobyte and a half of runtime, and the deployer
+    /// library that carries this contract's creation code is under EIP-170 by less than that.
+    function _quoteBalance(address account) private view returns (uint256) {
+        return QUOTE.balanceOf(account);
+    }
+
     function _claimable(uint256 share, uint256 taken) private view returns (uint256) {
         if (share <= taken) return 0;
         uint256 due = share - taken;
-        uint256 balance = QUOTE.balanceOf(address(this));
+        uint256 balance = _quoteBalance(address(this));
         return due < balance ? due : balance;
     }
 

@@ -58,8 +58,19 @@ contract LaunchpadFactory is Ownable2Step, ReentrancyGuard {
     /// collection reads it once at creation and keeps what it was born with, so changing it
     /// moves later drops only.
     string public assetOrigin;
+    /// Origin serving the ERC-8426 pass manifests, with no trailing slash. A collection reads it
+    /// once at creation and resolves every pass under
+    /// `<passOrigin>/pass/eip155/<chainId>/<collection>/<id>`; changing it moves later drops only,
+    /// and a live drop's owner moves its own with `Collection721.setPassBaseURI`. Empty publishes
+    /// no pass, and `passURI` on a drop born then reverts.
+    string public passOrigin;
+    /// The ERC-8426 issuer identity every collection of this generation answers from
+    /// `passIssuer()`: a JSON object with Apple's `teamIdentifier` and `passTypeIdentifier` and
+    /// Google's `issuerId`. Read live, so one owner call restates it for every drop at once.
+    /// Empty reads as `{}` on the collection.
+    string public passIssuer;
     /// In the fee token (WETH), independent of a drop's quote.
-    uint256 public launchFee = 5e14; // 0.0005 WETH
+    uint256 public launchFee;
     uint96 public defaultProtocolFeeBps = 250;
 
     /// The asset allowlist both rails share, read at **create only** and never afterwards, so
@@ -97,6 +108,8 @@ contract LaunchpadFactory is Ownable2Step, ReentrancyGuard {
     event PlatformSignerSet(address indexed signer);
     event FeePassCollectionSet(address indexed collection);
     event AssetOriginSet(string origin);
+    event PassOriginSet(string origin);
+    event PassIssuerSet(string issuer);
     event FeePassConsumed(uint256 indexed passTokenId, address indexed creator);
     event LaunchFeeSet(uint256 fee);
     event QuoteRegistrySet(address indexed registry);
@@ -115,6 +128,7 @@ contract LaunchpadFactory is Ownable2Step, ReentrancyGuard {
     error RoyaltyTooHigh();
     error NoFeePass();
     error InvalidAssetOrigin();
+    error InvalidPassOrigin();
     error FeePassConsumedAlready();
     error NothingToWithdraw();
     error WrongPayment();
@@ -137,6 +151,8 @@ contract LaunchpadFactory is Ownable2Step, ReentrancyGuard {
         }
         if (quote.code.length == 0) revert NotAContract();
         MAX_LAUNCH_FEE = _feeCeiling(quote);
+        // 0.0005 whole fee tokens, rounded down for low-decimal assets.
+        launchFee = MAX_LAUNCH_FEE / 200;
         QUOTE = IERC20(quote);
         treasury = treasury_;
         platformSigner = platformSigner_;
@@ -317,6 +333,22 @@ contract LaunchpadFactory is Ownable2Step, ReentrancyGuard {
             if (raw[i] != scheme[i]) return false;
         }
         return raw[raw.length - 1] != "/";
+    }
+
+    /// @notice Point later collections' ERC-8426 passes at an origin. Empty publishes none. Held
+    ///         to the shape `assetOrigin` is, for the same reason: the collection appends its own
+    ///         path, so this is an HTTPS origin (a path prefix is fine) with no trailing slash.
+    function setPassOrigin(string calldata origin) external onlyOwner {
+        if (!_validAssetOrigin(origin)) revert InvalidPassOrigin();
+        passOrigin = origin;
+        emit PassOriginSet(origin);
+    }
+
+    /// @notice Publish, or with an empty string withdraw, the ERC-8426 issuer identity every
+    ///         collection of this generation answers. Read live by `Collection721.passIssuer`.
+    function setPassIssuer(string calldata issuer) external onlyOwner {
+        passIssuer = issuer;
+        emit PassIssuerSet(issuer);
     }
 
     function setFeePassCollection(address collection) external onlyOwner {

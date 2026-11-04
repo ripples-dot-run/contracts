@@ -52,6 +52,10 @@ contract AgentTreasuryFactory is ReentrancyGuard {
     /// The runway asset moved less than it reported.
     error WrongPayment();
 
+    function supportsObjectVesting() external pure returns (bool) {
+        return true;
+    }
+
     constructor(address tokenFactory, address router, address permit2) {
         if (tokenFactory == address(0)) revert ZeroAddress();
         if (tokenFactory.code.length == 0) revert NotAContract();

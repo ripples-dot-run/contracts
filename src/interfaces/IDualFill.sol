@@ -80,6 +80,7 @@ interface IDualFill {
     event Claimed(address indexed account, uint256 tokens, uint256 quote);
     event Refunded(address indexed account, uint256 amount);
     event FeeBudgetReturned(uint256 amount);
+    event FeeBudgetRefundAccrued(uint256 amount);
     event CreatorFeesForwarded(uint256 quote, uint256 token);
     event FeesHandedOver(address indexed creator);
 

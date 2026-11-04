@@ -83,6 +83,7 @@ contract LinkedDualFill is ILinkedDualFill, ReentrancyGuard {
     address public token;
     bool public feesHandedOver;
     bool public feeBudgetSettled;
+    uint256 public feeBudgetRefund;
     address public locker;
     bytes32 public poolId;
     address private _hook;
@@ -246,13 +247,19 @@ contract LinkedDualFill is ILinkedDualFill, ReentrancyGuard {
         IERC20(QUOTE).safeTransfer(account, amount);
     }
 
-    /// The bond comes back the moment the side is refundable, not after the last contributor has
-    /// taken theirs: it was only ever there to pay a launch that is no longer going to happen.
+    /// Returns the unused bond after opening, or the full bond once the side is refundable.
+    /// A blocked creator cannot prevent opening or another contributor's refund.
     function returnFeeBudget() external nonReentrant returns (uint256 amount) {
-        if (!refundable()) revert NotRefundable();
-        if (feeBudgetSettled) revert AlreadySettled();
-        feeBudgetSettled = true;
-        amount = FEE_BUDGET;
+        if (_stored == Status.Opened) {
+            amount = feeBudgetRefund;
+            if (amount == 0) revert AlreadySettled();
+            feeBudgetRefund = 0;
+        } else {
+            if (!refundable()) revert NotRefundable();
+            if (feeBudgetSettled) revert AlreadySettled();
+            feeBudgetSettled = true;
+            amount = FEE_BUDGET;
+        }
         emit FeeBudgetReturned(amount);
         IERC20(FEE_TOKEN).safeTransfer(CREATOR, amount);
     }
@@ -278,7 +285,9 @@ contract LinkedDualFill is ILinkedDualFill, ReentrancyGuard {
         if (RAIL_WRAPS && royalties != 0) IWETH9(FEE_TOKEN).deposit{ value: royalties }();
         if (FEE_TOKEN != QUOTE) _forwardFeeToken();
 
-        quote = _surplus(QUOTE, quoteBack - claimedQuote);
+        uint256 reservedQuote = quoteBack - claimedQuote;
+        if (FEE_TOKEN == QUOTE) reservedQuote += feeBudgetRefund;
+        quote = _surplus(QUOTE, reservedQuote);
         tokenAmount = _surplus(launched, tokensForFill - claimedTokens);
         if (quote != 0) IERC20(QUOTE).safeTransfer(CREATOR, quote);
         if (tokenAmount != 0) IERC20(launched).safeTransfer(CREATOR, tokenAmount);
@@ -291,7 +300,7 @@ contract LinkedDualFill is ILinkedDualFill, ReentrancyGuard {
     function forward(address asset) external nonReentrant returns (uint256 amount) {
         if (_stored != Status.Opened) revert NotOpened();
         if (asset == QUOTE || asset == token) revert NotForwardable();
-        amount = IERC20(asset).balanceOf(address(this));
+        amount = _surplus(asset, asset == FEE_TOKEN ? feeBudgetRefund : 0);
         if (amount != 0) IERC20(asset).safeTransfer(CREATOR, amount);
         emit AssetForwarded(asset, amount);
     }
@@ -478,8 +487,8 @@ contract LinkedDualFill is ILinkedDualFill, ReentrancyGuard {
         feeBudgetSettled = true;
 
         uint256 unspent = FEE_BUDGET - fee;
-        if (unspent != 0) IERC20(FEE_TOKEN).safeTransfer(CREATOR, unspent);
-        emit FeeBudgetReturned(unspent);
+        feeBudgetRefund = unspent;
+        emit FeeBudgetRefundAccrued(unspent);
         emit Opened(token_, locker_, id, msg.sender, fee, tokens, back);
     }
 
@@ -512,7 +521,7 @@ contract LinkedDualFill is ILinkedDualFill, ReentrancyGuard {
     }
 
     function _forwardFeeToken() private {
-        uint256 amount = IERC20(FEE_TOKEN).balanceOf(address(this));
+        uint256 amount = _surplus(FEE_TOKEN, feeBudgetRefund);
         if (amount == 0) return;
         IERC20(FEE_TOKEN).safeTransfer(CREATOR, amount);
         emit AssetForwarded(FEE_TOKEN, amount);

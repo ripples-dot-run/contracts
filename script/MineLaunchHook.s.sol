@@ -2,6 +2,7 @@
 pragma solidity 0.8.36;
 
 import { Script, console } from "forge-std/Script.sol";
+import { PositionManagerWiring, IPositionManagerHookWiring } from "./PositionManagerWiring.sol";
 import { IPoolManager } from "v4-core/src/interfaces/IPoolManager.sol";
 import { LaunchHook } from "../src/hook/LaunchHook.sol";
 import { Create2Deployer, HookMiner } from "./Deploy.s.sol";
@@ -65,6 +66,14 @@ contract MineLaunchHook is Script {
         console.logBytes32(salt);
         console.logBytes32(keccak256(initcode));
         console.log("flags", uint256(uint160(hook) & 0x3FFF));
+        address positionManager = PositionManagerWiring.requiredManager();
+        if (positionManager != address(0)) {
+            console.log("positionManager", positionManager);
+            console.log("Hook owner must configure this before factory admission:");
+            console.logBytes(
+                abi.encodeCall(IPositionManagerHookWiring.setPositionManager, (positionManager))
+            );
+        }
 
         if (vm.envOr("BROADCAST", false)) {
             // A dry run prints against whatever chain state it has, which off a fork is none. A
@@ -78,6 +87,9 @@ contract MineLaunchHook is Script {
                 if (!ok && hook.code.length == 0) revert HookDeployFailed();
             } else {
                 Create2Deployer(deployer).deploy(salt, initcode);
+            }
+            if (hookOwner == tx.origin) {
+                PositionManagerWiring.configure(hook, poolManager, hookOwner);
             }
             vm.stopBroadcast();
             if (hook.code.length == 0) revert HookDeployFailed();

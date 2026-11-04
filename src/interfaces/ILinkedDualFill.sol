@@ -84,6 +84,7 @@ interface ILinkedDualFill {
     event Claimed(address indexed account, uint256 tokens, uint256 quote);
     event Refunded(address indexed account, uint256 amount);
     event FeeBudgetReturned(uint256 amount);
+    event FeeBudgetRefundAccrued(uint256 amount);
     event CreatorFeesForwarded(uint256 quote, uint256 token);
     /// `forward`: the whole balance of an asset other than the quote and the launched token.
     /// Also `claimFees`, for the fee token on a side whose quote is another asset.

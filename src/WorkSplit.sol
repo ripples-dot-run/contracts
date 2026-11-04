@@ -142,6 +142,7 @@ contract WorkSplit is ReentrancyGuard, IPullEscrow {
     /// An asset moved by an amount other than the one reported, or a child escrow failed for a
     /// reason that was not "nothing owed".
     error UnexpectedBalance();
+    error WavesUnsupported();
     /// The artist's own address refused the ether royalty and gave no reason for it, which an
     /// artist holding their launch in a Safe is the ordinary way to reach. Named apart from
     /// `UnexpectedBalance` so the diagnosis starts at the account rather than at the asset.
@@ -186,6 +187,7 @@ contract WorkSplit is ReentrancyGuard, IPullEscrow {
     ) external nonReentrant returns (address, address, address, address) {
         if (msg.sender != ARTIST && msg.sender != SPLIT_FACTORY) revert NotArtist();
         if (token != address(0)) revert AlreadyLaunched();
+        if (lp.wavesOpen) revert WavesUnsupported();
 
         // The approval covers exactly what the fee and the opening buy can take and is cleared
         // straight after, so nothing is left standing for a later fee change to reach.

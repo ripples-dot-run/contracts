@@ -61,7 +61,7 @@ FROM_BLOCK="${FROM_BLOCK:-0}"
 # without anyone solving a captcha.
 #
 # VERIFIER=blockscout with VERIFIER_URL pointed at ops/rh-rpc-proxy.mjs is still here for the day
-# the challenge lifts. VERIFIER_KEY is the explorer API key (BLOCKSCOUT_API_KEY in keys.env).
+# the challenge lifts. VERIFIER_KEY is the explorer API key (BLOCKSCOUT_API_KEY in the environment).
 VERIFIER="${VERIFIER:-sourcify}"
 VERIFIER_URL="${VERIFIER_URL:-https://robinhoodchain.blockscout.com/api}"
 

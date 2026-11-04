@@ -2,6 +2,7 @@
 pragma solidity 0.8.36;
 
 import { Script, console2 } from "forge-std/Script.sol";
+import { PositionManagerWiring } from "./PositionManagerWiring.sol";
 import { VmSafe } from "forge-std/Vm.sol";
 import { TokenLaunchFactory } from "../src/TokenLaunchFactory.sol";
 import { LaunchHook } from "../src/hook/LaunchHook.sol";
@@ -100,6 +101,7 @@ contract DeployTokenFactory is Script {
 
         uint256 gasBefore = gasleft();
         vm.startBroadcast();
+        PositionManagerWiring.configure(r.hook, r.poolManager, r.broadcaster);
 
         tokenFactory = new TokenLaunchFactory(
             r.weth, r.poolManager, r.treasury, r.platformSigner, r.broadcaster
